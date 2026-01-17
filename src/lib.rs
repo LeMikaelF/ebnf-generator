@@ -1,4 +1,4 @@
-fn parse_grammar(grammar: &str) {
+pub fn parse_grammar(grammar: &str) {
     let result = ebnf::get_grammar(grammar).unwrap();
 }
 
