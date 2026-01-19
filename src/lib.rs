@@ -99,6 +99,7 @@ pub struct Generator<'g, R: SimpleRng> {
     rules: HashMap<&'g str, &'g Expression>,
     rng: R,
     config: GeneratorConfig,
+    regex_cache: HashMap<String, rand_regex::Regex>,
 }
 
 impl<'g> Generator<'g, ChaChaRng> {
@@ -127,6 +128,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             rules,
             rng,
             config,
+            regex_cache: HashMap::new(),
         }
     }
 
@@ -158,90 +160,84 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             .rules
             .get(rule_name)
             .ok_or_else(|| GeneratorError::UnknownRule(rule_name.to_string()))?;
-        self.generate_node(&expr.rhs, 0)
+        let mut buf = String::with_capacity(256);
+        self.generate_node_into(&expr.rhs, 0, &mut buf)?;
+        Ok(buf)
     }
 
-    fn generate_node(&mut self, node: &Node, depth: usize) -> Result<String, GeneratorError> {
+    /// Internal buffer-passing generation method for better performance.
+    #[inline]
+    fn generate_node_into(&mut self, node: &Node, depth: usize, buf: &mut String) -> Result<(), GeneratorError> {
         if depth > self.config.max_depth {
             return Err(GeneratorError::MaxDepthExceeded);
         }
 
-        // Backpressure: compute expansion probability based on depth
-        // Start reducing after depth 30, stop entirely after depth 80
-        // This uses absolute thresholds to be more predictable across different max_depth configs
-        let expansion_probability = if depth > 80 {
-            0.0
-        } else if depth > 30 {
-            // Linear decrease from 1.0 to 0.0 between depth 30 and 80
-            (80 - depth) as f64 / 50.0
-        } else {
-            1.0
-        };
-
         match node {
-            Node::String(s) => Ok(s.clone()),
+            Node::String(s) => {
+                buf.push_str(s);
+                Ok(())
+            }
 
             Node::Terminal(name) => {
                 let expr = self
                     .rules
                     .get(name.as_str())
                     .ok_or_else(|| GeneratorError::UnknownRule(name.clone()))?;
-                self.generate_node(&expr.rhs, depth + 1)
+                self.generate_node_into(&expr.rhs, depth + 1, buf)
             }
 
             Node::Multiple(nodes) => {
-                let mut result = String::new();
                 for n in nodes {
-                    result.push_str(&self.generate_node(n, depth + 1)?);
+                    self.generate_node_into(n, depth + 1, buf)?;
                 }
-                Ok(result)
+                Ok(())
             }
 
             Node::Symbol(left, op, right) => match op {
                 SymbolKind::Concatenation => {
-                    let l = self.generate_node(left, depth + 1)?;
-                    let r = self.generate_node(right, depth + 1)?;
-                    Ok(format!("{}{}", l, r))
+                    self.generate_node_into(left, depth + 1, buf)?;
+                    self.generate_node_into(right, depth + 1, buf)
                 }
                 SymbolKind::Alternation => {
-                    let alternatives = collect_alternatives(node);
-                    let chosen = self.rng.random_choice(&alternatives).unwrap();
-                    self.generate_node(chosen, depth + 1)
+                    let count = count_alternatives(node);
+                    let idx = (self.rng.get_random() as usize) % count;
+                    let chosen = select_alternative(node, idx);
+                    self.generate_node_into(chosen, depth + 1, buf)
                 }
             },
 
-            Node::Group(inner) => self.generate_node(inner, depth + 1),
+            Node::Group(inner) => self.generate_node_into(inner, depth + 1, buf),
 
             Node::Optional(inner) => {
-                // Reduce probability of expansion as depth increases
+                // Compute expansion probability only when needed
+                let expansion_probability = Self::expansion_probability(depth);
                 let threshold = (0.5 * expansion_probability * (u64::MAX as f64)) as u64;
                 if expansion_probability > 0.0 && self.rng.get_random() < threshold {
-                    self.generate_node(inner, depth + 1)
+                    self.generate_node_into(inner, depth + 1, buf)
                 } else {
-                    Ok(String::new())
+                    Ok(())
                 }
             }
 
             Node::Repeat(inner) => {
-                // Reduce max repetitions as depth increases; stop entirely at high depth
+                let expansion_probability = Self::expansion_probability(depth);
                 if expansion_probability == 0.0 {
-                    return Ok(String::new());
+                    return Ok(());
                 }
                 let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
                 let count = (self.rng.get_random() as usize) % (effective_max + 1);
-                let mut result = String::new();
                 for _ in 0..count {
-                    result.push_str(&self.generate_node(inner, depth + 1)?);
+                    self.generate_node_into(inner, depth + 1, buf)?;
                 }
-                Ok(result)
+                Ok(())
             }
 
             Node::RegexExt(inner, kind) => {
-                // Reduce max repetitions as depth increases
+                let expansion_probability = Self::expansion_probability(depth);
                 if expansion_probability == 0.0 {
                     return match kind {
-                        RegexExtKind::Repeat1 => self.generate_node(inner, depth + 1),
-                        _ => Ok(String::new()),
+                        RegexExtKind::Repeat1 => self.generate_node_into(inner, depth + 1, buf),
+                        _ => Ok(()),
                     };
                 }
                 let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
@@ -252,42 +248,75 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 };
                 let range = max - min + 1;
                 let count = min + (self.rng.get_random() as usize) % range;
-                let mut result = String::new();
                 for _ in 0..count {
-                    result.push_str(&self.generate_node(inner, depth + 1)?);
+                    self.generate_node_into(inner, depth + 1, buf)?;
                 }
-                Ok(result)
+                Ok(())
             }
 
             Node::RegexString(pattern) => {
-                self.generate_from_regex(pattern)
+                self.generate_from_regex_into(pattern, buf)
             }
 
             Node::Unknown => Err(GeneratorError::UnknownNode),
         }
     }
 
-    fn generate_from_regex(&mut self, pattern: &str) -> Result<String, GeneratorError> {
+    /// Compute expansion probability based on depth.
+    /// Start reducing after depth 30, stop entirely after depth 80.
+    #[inline]
+    fn expansion_probability(depth: usize) -> f64 {
+        if depth > 80 {
+            0.0
+        } else if depth > 30 {
+            (80 - depth) as f64 / 50.0
+        } else {
+            1.0
+        }
+    }
+
+    fn generate_from_regex_into(&mut self, pattern: &str, buf: &mut String) -> Result<(), GeneratorError> {
         use rand::Rng;
         use rand_regex::Regex;
 
-        let regex = Regex::compile(pattern, self.config.max_repetitions as u32)
-            .map_err(|e| GeneratorError::InvalidRegex(format!("{}: {}", pattern, e)))?;
+        // Check cache first, compile and cache if not present
+        if !self.regex_cache.contains_key(pattern) {
+            let regex = Regex::compile(pattern, self.config.max_repetitions as u32)
+                .map_err(|e| GeneratorError::InvalidRegex(format!("{}: {}", pattern, e)))?;
+            self.regex_cache.insert(pattern.to_string(), regex);
+        }
 
+        let regex = self.regex_cache.get(pattern).unwrap();
         let mut adapter = RngAdapter(&mut self.rng);
-        Ok(adapter.sample(&regex))
+        buf.push_str(&adapter.sample::<String, _>(regex));
+        Ok(())
     }
 }
 
-/// Collect all alternatives from a chain of Alt symbols.
-fn collect_alternatives(node: &Node) -> Vec<&Node> {
+/// Count alternatives in an alternation chain without allocating.
+#[inline]
+fn count_alternatives(node: &Node) -> usize {
     match node {
         Node::Symbol(left, SymbolKind::Alternation, right) => {
-            let mut alts = collect_alternatives(left);
-            alts.extend(collect_alternatives(right));
-            alts
+            count_alternatives(left) + count_alternatives(right)
         }
-        _ => vec![node],
+        _ => 1,
+    }
+}
+
+/// Select the nth alternative from an alternation chain by index.
+#[inline]
+fn select_alternative(node: &Node, index: usize) -> &Node {
+    match node {
+        Node::Symbol(left, SymbolKind::Alternation, right) => {
+            let left_count = count_alternatives(left);
+            if index < left_count {
+                select_alternative(left, index)
+            } else {
+                select_alternative(right, index - left_count)
+            }
+        }
+        _ => node,
     }
 }
 
@@ -295,60 +324,70 @@ fn collect_alternatives(node: &Node) -> Vec<&Node> {
 /// Supports:
 /// - `(* ... *)` (ISO EBNF style, nestable)
 /// - `// ...` (C-style single line)
+///
+/// Uses byte-based iteration for efficiency. Safe because all comment
+/// delimiters are ASCII, and we copy raw byte ranges from the input.
 pub fn strip_comments(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
-    let chars: Vec<char> = input.chars().collect();
-    let len = chars.len();
+    let bytes = input.as_bytes();
+    let len = bytes.len();
     let mut i = 0;
+    let mut copy_start = 0;
 
     while i < len {
-        // Check for string literals - preserve everything inside
-        if chars[i] == '"' || chars[i] == '\'' {
-            let quote = chars[i];
-            result.push(chars[i]);
+        let b = bytes[i];
+
+        // Check for string literals - skip to end (don't process comment markers inside)
+        if b == b'"' || b == b'\'' {
+            let quote = b;
             i += 1;
-            while i < len && chars[i] != quote {
-                result.push(chars[i]);
+            while i < len && bytes[i] != quote {
                 i += 1;
             }
             if i < len {
-                result.push(chars[i]);
                 i += 1;
             }
             continue;
         }
 
         // Check for (* ... *) comments (nestable)
-        if i + 1 < len && chars[i] == '(' && chars[i + 1] == '*' {
+        if i + 1 < len && b == b'(' && bytes[i + 1] == b'*' {
+            // Copy everything before this comment
+            result.push_str(&input[copy_start..i]);
             i += 2;
             let mut nest_level = 1;
             while i < len && nest_level > 0 {
-                if i + 1 < len && chars[i] == '(' && chars[i + 1] == '*' {
+                if i + 1 < len && bytes[i] == b'(' && bytes[i + 1] == b'*' {
                     nest_level += 1;
                     i += 2;
-                } else if i + 1 < len && chars[i] == '*' && chars[i + 1] == ')' {
+                } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b')' {
                     nest_level -= 1;
                     i += 2;
                 } else {
                     i += 1;
                 }
             }
+            copy_start = i;
             continue;
         }
 
         // Check for // comments
-        if i + 1 < len && chars[i] == '/' && chars[i + 1] == '/' {
+        if i + 1 < len && b == b'/' && bytes[i + 1] == b'/' {
+            // Copy everything before this comment
+            result.push_str(&input[copy_start..i]);
             i += 2;
-            while i < len && chars[i] != '\n' {
+            while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
+            copy_start = i;
             continue;
         }
 
-        result.push(chars[i]);
         i += 1;
     }
 
+    // Copy remaining content
+    result.push_str(&input[copy_start..]);
     result
 }
 
