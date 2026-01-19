@@ -13,3 +13,8 @@ rand_regex = "0.17"
 [dev-dependencies]
 proptest = "1.6"
 regex = "1"
+divan = "0.1"
+
+[[bench]]
+name = "benchmarks"
+harness = false

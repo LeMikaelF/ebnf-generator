@@ -32,8 +32,16 @@ let expr = generator.generate().unwrap();
 println!("{}", expr);  // Same output every time with seed 42
 ```
 
-## TODO (Completed)
-- [x] Write an arithmetic expression validator (for tests)
-- [x] ~~Get a parser generator~~ (using `ebnf` crate which parses into AST)
-- [x] Walk the grammar, test that it generates valid expressions
-- [x] Add a deterministic RNG to control the walk (alternations, repetitions, etc.)
+## Benchmarks
+
+Run benchmarks with:
+
+```bash
+cargo bench
+```
+
+Benchmarks cover:
+- Generator performance with simple and complex grammars
+- Individual EBNF node type performance (string, terminal, concatenation, alternation, group, optional, repeat, regex)
+- Comment stripping at various input sizes
+- Arithmetic expression validation
