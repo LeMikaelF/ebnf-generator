@@ -1,10 +1,66 @@
 use std::collections::HashMap;
 
 use ebnf::{Expression, Grammar, Node, RegexExtKind, SymbolKind};
-use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 use rand::SeedableRng;
 use thiserror::Error;
+
+/// Simple RNG trait requiring only two core operations.
+pub trait SimpleRng {
+    /// Get a random u64.
+    fn get_random(&mut self) -> u64;
+
+    /// Choose a random element from a slice.
+    fn random_choice<'a, T>(&mut self, slice: &'a [T]) -> Option<&'a T> {
+        if slice.is_empty() {
+            None
+        } else {
+            let idx = (self.get_random() as usize) % slice.len();
+            Some(&slice[idx])
+        }
+    }
+}
+
+/// ChaCha8-based RNG implementing SimpleRng.
+pub struct ChaChaRng(ChaCha8Rng);
+
+impl ChaChaRng {
+    pub fn from_seed(seed: u64) -> Self {
+        Self(ChaCha8Rng::seed_from_u64(seed))
+    }
+}
+
+impl SimpleRng for ChaChaRng {
+    fn get_random(&mut self) -> u64 {
+        use rand::RngCore;
+        self.0.next_u64()
+    }
+}
+
+// Adapter for rand_regex compatibility
+struct RngAdapter<'a, R: SimpleRng>(&'a mut R);
+
+impl<R: SimpleRng> rand::RngCore for RngAdapter<'_, R> {
+    fn next_u32(&mut self) -> u32 {
+        self.0.get_random() as u32
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0.get_random()
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for chunk in dest.chunks_mut(8) {
+            let bytes = self.0.get_random().to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
 
 /// Configuration for the generator.
 #[derive(Debug, Clone)]
@@ -38,22 +94,22 @@ pub enum GeneratorError {
 }
 
 /// A deterministic string generator from EBNF grammars.
-pub struct Generator<'g, R: Rng> {
+pub struct Generator<'g, R: SimpleRng> {
     grammar: &'g Grammar,
     rules: HashMap<&'g str, &'g Expression>,
     rng: R,
     config: GeneratorConfig,
 }
 
-impl<'g> Generator<'g, ChaCha8Rng> {
-    /// Create a generator with a seed (uses ChaCha8Rng for determinism).
+impl<'g> Generator<'g, ChaChaRng> {
+    /// Create a generator with a seed (uses ChaChaRng for determinism).
     pub fn with_seed(grammar: &'g Grammar, seed: u64) -> Self {
-        Self::new(grammar, ChaCha8Rng::seed_from_u64(seed))
+        Self::new(grammar, ChaChaRng::from_seed(seed))
     }
 }
 
-impl<'g, R: Rng> Generator<'g, R> {
-    /// Create a generator with any RNG.
+impl<'g, R: SimpleRng> Generator<'g, R> {
+    /// Create a generator with any RNG implementing SimpleRng.
     pub fn new(grammar: &'g Grammar, rng: R) -> Self {
         Self::with_config(grammar, rng, GeneratorConfig::default())
     }
@@ -149,8 +205,8 @@ impl<'g, R: Rng> Generator<'g, R> {
                 }
                 SymbolKind::Alternation => {
                     let alternatives = collect_alternatives(node);
-                    let idx = self.rng.gen_range(0..alternatives.len());
-                    self.generate_node(alternatives[idx], depth + 1)
+                    let chosen = self.rng.random_choice(&alternatives).unwrap();
+                    self.generate_node(chosen, depth + 1)
                 }
             },
 
@@ -158,7 +214,8 @@ impl<'g, R: Rng> Generator<'g, R> {
 
             Node::Optional(inner) => {
                 // Reduce probability of expansion as depth increases
-                if expansion_probability > 0.0 && self.rng.gen_bool(0.5 * expansion_probability) {
+                let threshold = (0.5 * expansion_probability * (u64::MAX as f64)) as u64;
+                if expansion_probability > 0.0 && self.rng.get_random() < threshold {
                     self.generate_node(inner, depth + 1)
                 } else {
                     Ok(String::new())
@@ -171,7 +228,7 @@ impl<'g, R: Rng> Generator<'g, R> {
                     return Ok(String::new());
                 }
                 let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
-                let count = self.rng.gen_range(0..=effective_max);
+                let count = (self.rng.get_random() as usize) % (effective_max + 1);
                 let mut result = String::new();
                 for _ in 0..count {
                     result.push_str(&self.generate_node(inner, depth + 1)?);
@@ -193,7 +250,8 @@ impl<'g, R: Rng> Generator<'g, R> {
                     RegexExtKind::Repeat1 => (1, effective_max.max(1)),
                     RegexExtKind::Optional => (0, if expansion_probability > 0.5 { 1 } else { 0 }),
                 };
-                let count = self.rng.gen_range(min..=max);
+                let range = max - min + 1;
+                let count = min + (self.rng.get_random() as usize) % range;
                 let mut result = String::new();
                 for _ in 0..count {
                     result.push_str(&self.generate_node(inner, depth + 1)?);
@@ -210,12 +268,14 @@ impl<'g, R: Rng> Generator<'g, R> {
     }
 
     fn generate_from_regex(&mut self, pattern: &str) -> Result<String, GeneratorError> {
+        use rand::Rng;
         use rand_regex::Regex;
 
         let regex = Regex::compile(pattern, self.config.max_repetitions as u32)
             .map_err(|e| GeneratorError::InvalidRegex(format!("{}: {}", pattern, e)))?;
 
-        Ok(self.rng.sample(&regex))
+        let mut adapter = RngAdapter(&mut self.rng);
+        Ok(adapter.sample(&regex))
     }
 }
 
@@ -638,7 +698,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 max_depth: 5,
                 max_repetitions: 5,
             };
-            let mut generator = Generator::with_config(&grammar, ChaCha8Rng::seed_from_u64(42), config);
+            let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
             let result = generator.generate();
             assert!(matches!(result, Err(GeneratorError::MaxDepthExceeded)));
         }
@@ -775,6 +835,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
     mod preprocessor_tests {
         use super::*;
 
+        //TODO also test multi-line comments (I think they're supported in EBNF?)
         #[test]
         fn strip_iso_comments() {
             let input = "(* comment *)rule = \"a\" ;";
@@ -898,7 +959,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 max_depth: 50,
                 max_repetitions: max_rep,
             };
-            let mut generator = Generator::with_config(&grammar, ChaCha8Rng::seed_from_u64(seed), config);
+            let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(seed), config);
             let result = generator.generate().unwrap();
             prop_assert!(
                 result.len() <= max_rep,

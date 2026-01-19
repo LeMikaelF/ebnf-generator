@@ -1,7 +1,5 @@
 use divan::{black_box, Bencher};
-use ebnf_generator::{arithmetic, strip_comments, Generator, GeneratorConfig};
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
+use ebnf_generator::{arithmetic, strip_comments, ChaChaRng, Generator, GeneratorConfig};
 
 fn main() {
     divan::main();
@@ -254,7 +252,7 @@ mod config {
             max_repetitions: 2,
         };
         bencher
-            .with_inputs(|| Generator::with_config(&grammar, ChaCha8Rng::seed_from_u64(42), config.clone()))
+            .with_inputs(|| Generator::with_config(&grammar, ChaChaRng::from_seed(42), config.clone()))
             .bench_values(|mut g| black_box(g.generate().unwrap()));
     }
 
@@ -266,7 +264,7 @@ mod config {
             max_repetitions: 10,
         };
         bencher
-            .with_inputs(|| Generator::with_config(&grammar, ChaCha8Rng::seed_from_u64(42), config.clone()))
+            .with_inputs(|| Generator::with_config(&grammar, ChaChaRng::from_seed(42), config.clone()))
             .bench_values(|mut g| black_box(g.generate().unwrap()));
     }
 }
