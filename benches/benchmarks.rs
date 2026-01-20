@@ -268,3 +268,43 @@ mod config {
             .bench_values(|mut g| black_box(g.generate().unwrap()));
     }
 }
+
+// ============================================================================
+// Invalid Generation Benchmarks
+// ============================================================================
+
+mod invalid_generation {
+    use super::*;
+
+    #[divan::bench]
+    fn generate_invalid_low_temp(bencher: Bencher) {
+        let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
+        bencher
+            .with_inputs(|| Generator::with_seed(&grammar, 42))
+            .bench_values(|mut g| black_box(g.generate_invalid(0.1).unwrap()));
+    }
+
+    #[divan::bench]
+    fn generate_invalid_medium_temp(bencher: Bencher) {
+        let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
+        bencher
+            .with_inputs(|| Generator::with_seed(&grammar, 42))
+            .bench_values(|mut g| black_box(g.generate_invalid(0.5).unwrap()));
+    }
+
+    #[divan::bench]
+    fn generate_invalid_high_temp(bencher: Bencher) {
+        let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
+        bencher
+            .with_inputs(|| Generator::with_seed(&grammar, 42))
+            .bench_values(|mut g| black_box(g.generate_invalid(0.9).unwrap()));
+    }
+
+    #[divan::bench]
+    fn generate_invalid_from_rule(bencher: Bencher) {
+        let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
+        bencher
+            .with_inputs(|| Generator::with_seed(&grammar, 42))
+            .bench_values(|mut g| black_box(g.generate_invalid_from_rule("expression", 0.5).unwrap()));
+    }
+}
