@@ -1,492 +1,257 @@
 (* ============================================================================= *)
-(* SQLite SQL Grammar in EBNF (ISO/IEC 14977)                                   *)
-(* Converted from ABNF (RFC 5234 + RFC 7405)                                    *)
+(* SQLite SQL Grammar in EBNF - Version 6                                        *)
+(* Ultra-simplified, single statement only                                       *)
 (* ============================================================================= *)
 
-(* SQLite SQL Grammar in ABNF (RFC 5234 + RFC 7405) *)
-(* Designed for use with abnfgen to generate valid SQL *)
+input = cmd , ";" ;
+
+sp = " " ;
 
 (* ============================================================================= *)
-(* START RULE (must be first for abnfgen) *)
+(* TERMINALS                                                                     *)
 (* ============================================================================= *)
 
-input = cmd-list ;
+ident = "_t1" | "_t2" | "_t3" | "_t4" | "_t5"
+      | "_c1" | "_c2" | "_c3" | "_c4" | "_c5"
+      | "_x1" | "_x2" | "_x3" | "_x4" | "_x5"
+      | "_v1" | "_v2" | "_v3" | "_v4" | "_v5" ;
+
+num = "0" | "1" | "2" | "3" | "42" | "100" | "999" ;
+
+str = "''" | "'a'" | "'test'" ;
+
+val = num | str | "NULL" | "TRUE" | "FALSE" | "CURRENT_TIME" | "CURRENT_DATE" | ident ;
+
+typename = "INTEGER" | "TEXT" | "REAL" | "BLOB" ;
 
 (* ============================================================================= *)
-(* CORE PRIMITIVES *)
+(* EXPRESSIONS - Ultra flat                                                      *)
 (* ============================================================================= *)
 
-(* Whitespace (required between tokens) *)
-sp = ' ' ;
+(* Atomic term - no functions, no qualified columns to keep it simple *)
+atom = val | ( "(" , val , ")" ) ;
 
-(* Character classes *)
-ALPHA = ? U+41-U+5A ? | ? U+61-U+7A ? ;
-DIGIT = ? U+30-U+39 ? ;
-HEXDIG = DIGIT | ? U+41-U+46 ? | ? U+61-U+66 ? ;
+(* Unary - single optional prefix *)
+uatom = atom | ( "-" , atom ) | ( "+" , atom ) | ( "~" , atom ) ;
 
-(* ============================================================================= *)
-(* VALUE TOKENS *)
-(* ============================================================================= *)
+(* Binary math - max 2 operands *)
+mathexpr = uatom
+         | ( uatom , sp , "*" , sp , uatom )
+         | ( uatom , sp , "/" , sp , uatom )
+         | ( uatom , sp , "+" , sp , uatom )
+         | ( uatom , sp , "-" , sp , uatom )
+         | ( uatom , sp , "||" , sp , uatom ) ;
 
-(* Fixed set of 20 identifiers to increase collision rate and find state-dependent bugs *)
-(* Using underscore prefix to avoid SQL keyword conflicts *)
-identifier = '_t1' | '_t2' | '_t3' | '_t4' | '_t5'
-    | '_c1' | '_c2' | '_c3' | '_c4' | '_c5'
-    | '_x1' | '_x2' | '_x3' | '_x4' | '_x5'
-    | '_v1' | '_v2' | '_v3' | '_v4' | '_v5' ;
+(* Comparison *)
+cmpexpr = mathexpr
+        | ( mathexpr , sp , "=" , sp , mathexpr )
+        | ( mathexpr , sp , "!=" , sp , mathexpr )
+        | ( mathexpr , sp , "<" , sp , mathexpr )
+        | ( mathexpr , sp , ">" , sp , mathexpr )
+        | ( mathexpr , sp , "<=" , sp , mathexpr )
+        | ( mathexpr , sp , ">=" , sp , mathexpr )
+        | ( mathexpr , sp , "IS" , sp , "NULL" )
+        | ( mathexpr , sp , "IS" , sp , "NOT" , sp , "NULL" )
+        | ( mathexpr , sp , "LIKE" , sp , mathexpr )
+        | ( mathexpr , sp , "IN" , sp , "(" , val , ")" )
+        | ( mathexpr , sp , "IN" , sp , "(" , val , "," , sp , val , ")" ) ;
 
-(* Fixed database name to reduce variation and increase collision rate *)
-db-name = 'main' ;
+(* Boolean *)
+boolexpr = cmpexpr
+         | ( "NOT" , sp , cmpexpr )
+         | ( cmpexpr , sp , "AND" , sp , cmpexpr )
+         | ( cmpexpr , sp , "OR" , sp , cmpexpr ) ;
 
-(* String literals (single-quoted) - include edge cases *)
-string-safe = ? U+20-U+26 ? | ? U+28-U+7E ? ; (* printable ASCII except single quote *)
-edge-string = '''''' | ''' ''' | '''%''' | '''_''' | '''''''''' ; (* empty, space, wildcards, escaped quote *)
-string-lit = edge-string | '''' [ string-safe ] [ string-safe ] [ string-safe ] [ string-safe ] [ string-safe ] '''' ;
-
-(* Numeric literals - include edge cases for overflow/boundary testing *)
-edge-integer = '0' | '-1' | '1' | '-0'
-    | '9223372036854775807' | '-9223372036854775808' (* i64 bounds *)
-    | '2147483647' | '-2147483648' (* i32 bounds *) ;
-integer-lit = edge-integer | DIGIT [ DIGIT ] [ DIGIT ] ;
-float-lit = DIGIT [ DIGIT ] '.' DIGIT [ DIGIT ] ;
-
-(* Blob literals - include edge cases *)
-edge-blob = 'X''''' | 'X''00''' | 'X''FF''' | 'X''DEADBEEF''' ; (* empty, null byte, max byte, long *)
-blob-lit = edge-blob | 'X''' HEXDIG HEXDIG [ HEXDIG ] [ HEXDIG ] '''' ;
-
-(* Parameter markers (use fixed identifiers for named parameters) *)
-variable = '?' | (':' identifier) ;
+(* Expression entry point *)
+expr = boolexpr ;
 
 (* ============================================================================= *)
-(* COMMAND LIST (entry point) *)
+(* TABLE REFERENCES                                                              *)
 (* ============================================================================= *)
 
-cmd-list = cmd ';' { ( cmd ';' ) } ;
-ecmd = cmd ';' ;
+tbl = ident | ( "main" , "." , ident ) ;
+
+tblref = tbl | ( tbl , sp , ident ) | ( tbl , sp , "AS" , sp , ident ) ;
 
 (* ============================================================================= *)
-(* MAIN COMMAND DISPATCH *)
+(* COMMANDS                                                                      *)
 (* ============================================================================= *)
 
-(* Transaction chaos - duplicate transaction ops to increase their probability *)
-trans-chaos = begin-stmt
-    | commit-stmt
-    | rollback-stmt ;
-
-cmd = trans-chaos
-    | select-stmt
-    | insert-stmt
-    | update-stmt
-    | delete-stmt
-    | create-table-stmt
-    | drop-table-stmt
-    | create-index-stmt
-    | drop-index-stmt
-    | create-view-stmt
-    | drop-view-stmt
-    | create-trigger-stmt
-    | drop-trigger-stmt
-    | begin-stmt
-    | commit-stmt
-    | rollback-stmt
-    | analyze-stmt
-    | pragma-stmt
-    | attach-stmt
-    | detach-stmt
-    | alter-table-stmt ; (* Higher probability of transaction operations *)
+cmd = selectcmd | insertcmd | updatecmd | deletecmd
+    | createtbl | droptbl | createidx | dropidx | createview | dropview
+    | begincmd | commitcmd | rollbackcmd | analyzecmd | pragmacmd | altercmd ;
 
 (* ============================================================================= *)
-(* SELECT STATEMENT *)
+(* SELECT - Completely explicit, no composition                                  *)
 (* ============================================================================= *)
 
-select-stmt = [with-clause sp] select-core [sp order-by] [sp limit-clause] ;
+selectcmd = ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "ORDER" , sp , "BY" , sp , ident )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "ORDER" , sp , "BY" , sp , ident , sp , "ASC" )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "ORDER" , sp , "BY" , sp , ident , sp , "DESC" )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "LIMIT" , sp , num )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr , sp , "ORDER" , sp , "BY" , sp , ident )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr , sp , "LIMIT" , sp , num )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "GROUP" , sp , "BY" , sp , ident )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr , sp , "GROUP" , sp , "BY" , sp , ident )
+          | ( "SELECT" , sp , "DISTINCT" , sp , selcols , sp , "FROM" , sp , fromlist )
+          | ( "SELECT" , sp , "DISTINCT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr )
+          | ( "SELECT" , sp , val )
+          | ( "SELECT" , sp , val , sp , "AS" , sp , ident )
+          | ( "SELECT" , sp , val , "," , sp , val )
+          | ( "VALUES" , sp , "(" , val , ")" )
+          | ( "VALUES" , sp , "(" , val , "," , sp , val , ")" )
+          | ( selectsub , sp , "UNION" , sp , selectsub )
+          | ( selectsub , sp , "UNION" , sp , "ALL" , sp , selectsub )
+          | ( selectsub , sp , "INTERSECT" , sp , selectsub )
+          | ( selectsub , sp , "EXCEPT" , sp , selectsub ) ;
 
-select-core = simple-select { ( sp compound-op sp simple-select ) } ;
+(* Simple SELECT for unions - no trailing clauses *)
+selectsub = ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist )
+          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr ) ;
 
-simple-select = 'SELECT' sp [distinct-kw sp] result-columns sp 'FROM' sp from-clause [sp where-clause] [sp group-by] [sp having-clause] [sp window-clause]
-    | 'SELECT' sp [distinct-kw sp] result-columns-no-star
-    | values-clause ;
+selcols = "*"
+        | ident
+        | ( ident , "," , sp , ident )
+        | ( ident , "," , sp , ident , "," , sp , ident )
+        | ( ident , sp , "AS" , sp , ident )
+        | ( ident , "." , "*" ) ;
 
-(* Result columns for SELECT without FROM (no table references allowed, limit to 1-5) *)
-result-columns-no-star = simple-expr [sp 'AS' sp identifier] [ ( sp ',' sp simple-expr [sp 'AS' sp identifier] ) ] [ ( sp ',' sp simple-expr [sp 'AS' sp identifier] ) ] [ ( sp ',' sp simple-expr [sp 'AS' sp identifier] ) ] [ ( sp ',' sp simple-expr [sp 'AS' sp identifier] ) ] ;
-
-values-clause = 'VALUES' sp '(' expr-list ')' { ( sp ',' sp '(' expr-list ')' ) } ;
-
-compound-op = 'UNION' [sp 'ALL'] | 'INTERSECT' | 'EXCEPT' ;
-
-distinct-kw = 'DISTINCT' | 'ALL' ;
-
-(* Result columns (limit to 1-5) *)
-result-columns = result-column [ ( sp ',' sp result-column ) ] [ ( sp ',' sp result-column ) ] [ ( sp ',' sp result-column ) ] [ ( sp ',' sp result-column ) ] ;
-result-column = '*'
-    | identifier '.' '*'
-    | expr [sp 'AS' sp identifier]
-    | expr sp identifier ;
-
-(* FROM clause *)
-from-clause = table-or-subquery { ( sp join-clause ) } ;
-
-table-or-subquery = table-name [[sp 'AS'] sp identifier] [sp index-hint]
-    | '(' sp select-stmt sp ')' [[sp 'AS'] sp identifier]
-    | '(' sp from-clause sp ')' ;
-
-table-name = identifier | db-name '.' identifier ;
-
-index-hint = 'INDEXED' sp 'BY' sp identifier
-    | 'NOT' sp 'INDEXED' ;
-
-join-clause = [join-type sp] 'JOIN' sp table-or-subquery [sp join-constraint]
-    | ',' sp table-or-subquery ;
-
-join-type = 'LEFT' [sp 'OUTER']
-    | 'INNER'
-    | 'CROSS'
-    | 'NATURAL' [sp 'LEFT' [sp 'OUTER']]
-    | 'NATURAL' [sp 'INNER'] ;
-
-join-constraint = 'ON' sp expr
-    | 'USING' sp '(' identifier-list ')' ;
-
-(* WHERE clause *)
-where-clause = 'WHERE' sp expr ;
-
-(* GROUP BY clause *)
-group-by = 'GROUP' sp 'BY' sp expr-list ;
-
-(* HAVING clause *)
-having-clause = 'HAVING' sp expr ;
-
-(* ORDER BY clause *)
-order-by = 'ORDER' sp 'BY' sp ordering-term { ( sp ',' sp ordering-term ) } ;
-
-ordering-term = expr [sp 'ASC' | sp 'DESC'] [sp 'NULLS' sp ('FIRST' | 'LAST')] ;
-
-(* LIMIT clause *)
-limit-clause = 'LIMIT' sp expr [sp 'OFFSET' sp expr]
-    | 'LIMIT' sp expr sp ',' sp expr ;
-
-(* Window clause *)
-window-clause = 'WINDOW' sp window-defn { ( sp ',' sp window-defn ) } ;
-
-window-defn = identifier sp 'AS' sp '(' window-spec ')' ;
-
-window-spec = [identifier] [sp 'PARTITION' sp 'BY' sp expr-list] [sp 'ORDER' sp 'BY' sp ordering-term { ( sp ',' sp ordering-term ) }] [sp frame-spec] ;
-
-frame-spec = frame-type sp frame-extent [sp frame-exclude] ;
-
-frame-type = 'RANGE' | 'ROWS' | 'GROUPS' ;
-
-frame-extent = frame-bound
-    | 'BETWEEN' sp frame-bound sp 'AND' sp frame-bound ;
-
-frame-bound = 'UNBOUNDED' sp 'PRECEDING'
-    | 'UNBOUNDED' sp 'FOLLOWING'
-    | 'CURRENT' sp 'ROW'
-    | expr sp 'PRECEDING'
-    | expr sp 'FOLLOWING' ;
-
-frame-exclude = 'EXCLUDE' sp ('NO' sp 'OTHERS' | 'CURRENT' sp 'ROW' | 'GROUP' | 'TIES') ;
+fromlist = tblref
+         | ( tblref , "," , sp , tblref )
+         | ( tblref , sp , "JOIN" , sp , tblref )
+         | ( tblref , sp , "JOIN" , sp , tblref , sp , "ON" , sp , expr )
+         | ( tblref , sp , "LEFT" , sp , "JOIN" , sp , tblref , sp , "ON" , sp , expr )
+         | ( tblref , sp , "CROSS" , sp , "JOIN" , sp , tblref ) ;
 
 (* ============================================================================= *)
-(* INSERT STATEMENT *)
+(* INSERT                                                                        *)
 (* ============================================================================= *)
 
-(* INSERT with VALUES or SELECT can have upsert; DEFAULT VALUES cannot *)
-insert-stmt = [with-clause sp] insert-cmd sp 'INTO' sp table-name [sp '(' identifier-list ')'] sp insert-body-with-upsert [sp upsert-clause] [sp returning-clause]
-    | [with-clause sp] insert-cmd sp 'INTO' sp table-name sp 'DEFAULT' sp 'VALUES' [sp returning-clause] ;
-
-insert-cmd = 'INSERT' [sp or-conflict]
-    | 'REPLACE' ;
-
-or-conflict = 'OR' sp ('ROLLBACK' | 'ABORT' | 'REPLACE' | 'FAIL' | 'IGNORE') ;
-
-(* SELECT inside INSERT cannot have its own WITH clause (WITH must be at INSERT level) *)
-insert-body-with-upsert = values-clause
-    | select-stmt-no-with ;
-
-select-stmt-no-with = select-core [sp order-by] [sp limit-clause] ;
-
-upsert-clause = 'ON' sp 'CONFLICT' [sp '(' indexed-columns ')' [sp where-clause]] sp 'DO' sp upsert-action ;
-
-upsert-action = 'NOTHING'
-    | 'UPDATE' sp 'SET' sp update-set { ( sp ',' sp update-set ) } [sp where-clause] ;
-
-(* Limit to 1-5 indexed columns *)
-indexed-columns = indexed-column [ ( sp ',' sp indexed-column ) ] [ ( sp ',' sp indexed-column ) ] [ ( sp ',' sp indexed-column ) ] [ ( sp ',' sp indexed-column ) ] ;
-
-indexed-column = identifier [sp 'COLLATE' sp identifier] [sp 'ASC' | sp 'DESC'] ;
+insertcmd = ( "INSERT" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , ")" )
+          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , "," , sp , val , ")" )
+          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , "," , sp , val , "," , sp , val , ")" )
+          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "(" , ident , ")" , sp , "VALUES" , sp , "(" , val , ")" )
+          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "(" , ident , "," , sp , ident , ")" , sp , "VALUES" , sp , "(" , val , "," , sp , val , ")" )
+          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "DEFAULT" , sp , "VALUES" )
+          | ( "INSERT" , sp , "OR" , sp , "REPLACE" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , ")" )
+          | ( "INSERT" , sp , "OR" , sp , "IGNORE" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , ")" )
+          | ( "REPLACE" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , ")" ) ;
 
 (* ============================================================================= *)
-(* UPDATE STATEMENT *)
+(* UPDATE                                                                        *)
 (* ============================================================================= *)
 
-update-stmt = [with-clause sp] 'UPDATE' [sp or-conflict] sp table-name [sp 'AS' sp identifier] [sp index-hint] sp 'SET' sp update-set { ( sp ',' sp update-set ) } [sp from-clause-update] [sp where-clause] [sp returning-clause] ;
-
-update-set = identifier sp '=' sp expr
-    | '(' identifier-list ')' sp '=' sp expr ;
-
-from-clause-update = 'FROM' sp from-clause ;
-
-(* ============================================================================= *)
-(* DELETE STATEMENT *)
-(* ============================================================================= *)
-
-delete-stmt = 'DELETE' sp 'FROM' sp table-name [sp 'AS' sp identifier] [sp index-hint] [sp where-clause] [sp returning-clause] ;
+updatecmd = ( "UPDATE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr )
+          | ( "UPDATE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr , sp , "WHERE" , sp , expr )
+          | ( "UPDATE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr , "," , sp , ident , sp , "=" , sp , expr )
+          | ( "UPDATE" , sp , "OR" , sp , "REPLACE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr )
+          | ( "UPDATE" , sp , "OR" , sp , "IGNORE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr ) ;
 
 (* ============================================================================= *)
-(* RETURNING CLAUSE *)
+(* DELETE                                                                        *)
 (* ============================================================================= *)
 
-returning-clause = 'RETURNING' sp result-columns ;
+deletecmd = ( "DELETE" , sp , "FROM" , sp , tbl )
+          | ( "DELETE" , sp , "FROM" , sp , tbl , sp , "WHERE" , sp , expr ) ;
 
 (* ============================================================================= *)
-(* WITH CLAUSE (Common Table Expressions) *)
+(* CREATE TABLE                                                                  *)
 (* ============================================================================= *)
 
-with-clause = 'WITH' [sp 'RECURSIVE'] sp cte-def { ( sp ',' sp cte-def ) } ;
+createtbl = ( "CREATE" , sp , "TABLE" , sp , ident , sp , "(" , sp , coldef , sp , ")" )
+          | ( "CREATE" , sp , "TABLE" , sp , ident , sp , "(" , sp , coldef , "," , sp , coldef , sp , ")" )
+          | ( "CREATE" , sp , "TABLE" , sp , ident , sp , "(" , sp , coldef , "," , sp , coldef , "," , sp , coldef , sp , ")" )
+          | ( "CREATE" , sp , "TABLE" , sp , "IF" , sp , "NOT" , sp , "EXISTS" , sp , ident , sp , "(" , sp , coldef , sp , ")" )
+          | ( "CREATE" , sp , "TABLE" , sp , "IF" , sp , "NOT" , sp , "EXISTS" , sp , ident , sp , "(" , sp , coldef , "," , sp , coldef , sp , ")" )
+          | ( "CREATE" , sp , "TABLE" , sp , ident , sp , "(" , sp , coldef , sp , ")" , sp , "STRICT" ) ;
 
-cte-def = identifier [sp '(' identifier-list ')'] sp 'AS' [sp materialized-hint] sp '(' select-stmt ')' ;
-
-materialized-hint = 'MATERIALIZED' | 'NOT' sp 'MATERIALIZED' ;
-
-(* ============================================================================= *)
-(* CREATE TABLE STATEMENT *)
-(* ============================================================================= *)
-
-create-table-stmt = 'CREATE' sp 'TABLE' [sp if-not-exists] sp table-name sp table-def ;
-
-if-not-exists = 'IF' sp 'NOT' sp 'EXISTS' ;
-
-(* Limit to 1-5 column definitions *)
-table-def = '(' sp column-def [ ( sp ',' sp column-def ) ] [ ( sp ',' sp column-def ) ] [ ( sp ',' sp column-def ) ] [ ( sp ',' sp column-def ) ] { ( sp ',' sp table-constraint ) } sp ')' [sp table-options]
-    | 'AS' sp select-stmt ;
-
-column-def = identifier [sp type-name] { ( sp column-constraint ) } ;
-
-type-name = identifier [sp '(' signed-number ')']
-    | identifier [sp '(' signed-number sp ',' sp signed-number ')'] ;
-
-column-constraint = ['CONSTRAINT' sp identifier sp] column-constraint-body ;
-
-column-constraint-body = 'PRIMARY' sp 'KEY' [sp 'ASC' | sp 'DESC'] [sp conflict-clause] [sp 'AUTOINCREMENT']
-    | 'NOT' sp 'NULL' [sp conflict-clause]
-    | 'UNIQUE' [sp conflict-clause]
-    | 'CHECK' sp '(' expr ')'
-    | 'DEFAULT' sp default-value
-    | 'COLLATE' sp identifier
-    | foreign-key-clause
-    | ['GENERATED' sp 'ALWAYS' sp] 'AS' sp '(' expr ')' [sp 'STORED' | sp 'VIRTUAL'] ;
-
-default-value = signed-number | string-lit | '(' expr ')' | identifier ;
-
-conflict-clause = 'ON' sp 'CONFLICT' sp ('ROLLBACK' | 'ABORT' | 'FAIL' | 'IGNORE' | 'REPLACE') ;
-
-table-constraint = ['CONSTRAINT' sp identifier sp] table-constraint-body ;
-
-table-constraint-body = 'PRIMARY' sp 'KEY' sp '(' indexed-columns ')' [sp conflict-clause]
-    | 'UNIQUE' sp '(' indexed-columns ')' [sp conflict-clause]
-    | 'CHECK' sp '(' expr ')'
-    | 'FOREIGN' sp 'KEY' sp '(' identifier-list ')' sp foreign-key-clause ;
-
-foreign-key-clause = 'REFERENCES' sp identifier [sp '(' identifier-list ')'] { ( sp foreign-key-action ) } [sp deferrable-clause] ;
-
-foreign-key-action = 'ON' sp ('DELETE' | 'UPDATE') sp ('SET' sp 'NULL' | 'SET' sp 'DEFAULT' | 'CASCADE' | 'RESTRICT' | 'NO' sp 'ACTION')
-    | 'MATCH' sp identifier ;
-
-deferrable-clause = ['NOT' sp] 'DEFERRABLE' [sp 'INITIALLY' sp ('DEFERRED' | 'IMMEDIATE')] ;
-
-table-options = table-option { ( sp ',' sp table-option ) } ;
-
-table-option = 'WITHOUT' sp 'ROWID'
-    | 'STRICT' ;
+coldef = ident
+       | ( ident , sp , typename )
+       | ( ident , sp , typename , sp , "PRIMARY" , sp , "KEY" )
+       | ( ident , sp , typename , sp , "NOT" , sp , "NULL" )
+       | ( ident , sp , typename , sp , "UNIQUE" )
+       | ( ident , sp , typename , sp , "DEFAULT" , sp , num )
+       | ( ident , sp , typename , sp , "DEFAULT" , sp , str )
+       | ( ident , sp , typename , sp , "DEFAULT" , sp , "NULL" ) ;
 
 (* ============================================================================= *)
-(* DROP TABLE STATEMENT *)
+(* DROP TABLE                                                                    *)
 (* ============================================================================= *)
 
-drop-table-stmt = 'DROP' sp 'TABLE' [sp if-exists] sp table-name ;
-
-if-exists = 'IF' sp 'EXISTS' ;
-
-(* ============================================================================= *)
-(* CREATE INDEX STATEMENT *)
-(* ============================================================================= *)
-
-create-index-stmt = 'CREATE' [sp 'UNIQUE'] sp 'INDEX' [sp if-not-exists] sp identifier sp 'ON' sp identifier sp '(' indexed-columns ')' [sp where-clause] ;
+droptbl = ( "DROP" , sp , "TABLE" , sp , ident )
+        | ( "DROP" , sp , "TABLE" , sp , "IF" , sp , "EXISTS" , sp , ident ) ;
 
 (* ============================================================================= *)
-(* DROP INDEX STATEMENT *)
+(* CREATE INDEX                                                                  *)
 (* ============================================================================= *)
 
-drop-index-stmt = 'DROP' sp 'INDEX' [sp if-exists] sp table-name ;
+createidx = ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , ")" )
+          | ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , "," , sp , ident , ")" )
+          | ( "CREATE" , sp , "INDEX" , sp , "IF" , sp , "NOT" , sp , "EXISTS" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , ")" )
+          | ( "CREATE" , sp , "UNIQUE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , ")" )
+          | ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , sp , "ASC" , ")" )
+          | ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , sp , "DESC" , ")" )
+          | ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , ")" , sp , "WHERE" , sp , expr ) ;
 
 (* ============================================================================= *)
-(* CREATE VIEW STATEMENT *)
+(* DROP INDEX                                                                    *)
 (* ============================================================================= *)
 
-create-view-stmt = 'CREATE' sp 'VIEW' [sp if-not-exists] sp identifier [sp '(' identifier-list ')'] sp 'AS' sp select-stmt ;
+dropidx = ( "DROP" , sp , "INDEX" , sp , ident )
+        | ( "DROP" , sp , "INDEX" , sp , "IF" , sp , "EXISTS" , sp , ident ) ;
 
 (* ============================================================================= *)
-(* DROP VIEW STATEMENT *)
+(* CREATE VIEW                                                                   *)
 (* ============================================================================= *)
 
-drop-view-stmt = 'DROP' sp 'VIEW' [sp if-exists] sp table-name ;
+createview = ( "CREATE" , sp , "VIEW" , sp , ident , sp , "AS" , sp , "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist )
+           | ( "CREATE" , sp , "VIEW" , sp , ident , sp , "AS" , sp , "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr )
+           | ( "CREATE" , sp , "VIEW" , sp , "IF" , sp , "NOT" , sp , "EXISTS" , sp , ident , sp , "AS" , sp , "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist ) ;
 
 (* ============================================================================= *)
-(* TRANSACTION STATEMENTS *)
+(* DROP VIEW                                                                     *)
 (* ============================================================================= *)
 
-begin-stmt = 'BEGIN' [sp trans-type] [sp 'TRANSACTION'] ;
-
-trans-type = 'DEFERRED' | 'IMMEDIATE' | 'EXCLUSIVE' | 'CONCURRENT' ;
-
-commit-stmt = ('COMMIT' | 'END') [sp 'TRANSACTION'] ;
-
-rollback-stmt = 'ROLLBACK' [sp 'TRANSACTION'] [sp 'TO' [sp 'SAVEPOINT'] sp identifier] ;
+dropview = ( "DROP" , sp , "VIEW" , sp , ident )
+         | ( "DROP" , sp , "VIEW" , sp , "IF" , sp , "EXISTS" , sp , ident ) ;
 
 (* ============================================================================= *)
-(* UTILITY STATEMENTS *)
+(* TRANSACTION                                                                   *)
 (* ============================================================================= *)
 
-analyze-stmt = 'ANALYZE' [sp table-name] ;
+begincmd = "BEGIN"
+         | ( "BEGIN" , sp , "TRANSACTION" )
+         | ( "BEGIN" , sp , "DEFERRED" )
+         | ( "BEGIN" , sp , "IMMEDIATE" )
+         | ( "BEGIN" , sp , "EXCLUSIVE" ) ;
 
-pragma-stmt = 'PRAGMA' sp [db-name '.'] identifier [sp '=' sp pragma-value | sp '(' pragma-value ')'] ;
+commitcmd = "COMMIT"
+          | ( "COMMIT" , sp , "TRANSACTION" )
+          | "END"
+          | ( "END" , sp , "TRANSACTION" ) ;
 
-pragma-value = signed-number | identifier | string-lit ;
-
-(* ============================================================================= *)
-(* ATTACH/DETACH STATEMENTS *)
-(* ============================================================================= *)
-
-attach-stmt = 'ATTACH' [sp 'DATABASE'] sp expr sp 'AS' sp identifier ;
-
-detach-stmt = 'DETACH' [sp 'DATABASE'] sp identifier ;
-
-(* ============================================================================= *)
-(* CREATE/DROP TRIGGER STATEMENTS *)
-(* ============================================================================= *)
-
-create-trigger-stmt = 'CREATE' sp 'TRIGGER' [sp if-not-exists] sp identifier [sp trigger-time] sp trigger-event sp 'ON' sp identifier [sp 'FOR' sp 'EACH' sp 'ROW'] [sp 'WHEN' sp expr] sp 'BEGIN' sp trigger-cmd-list sp 'END' ;
-
-trigger-time = 'BEFORE' | 'AFTER' | 'INSTEAD' sp 'OF' ;
-
-trigger-event = 'DELETE'
-    | 'INSERT'
-    | 'UPDATE' [sp 'OF' sp identifier-list] ;
-
-trigger-cmd-list = trigger-cmd ';' { ( sp trigger-cmd ';' ) } ;
-
-trigger-cmd = 'UPDATE' [sp or-conflict] sp identifier sp 'SET' sp update-set { ( sp ',' sp update-set ) } [sp where-clause]
-    | insert-cmd sp 'INTO' sp identifier [sp '(' identifier-list ')'] sp insert-body-with-upsert
-    | 'DELETE' sp 'FROM' sp identifier [sp where-clause]
-    | select-stmt ;
-
-drop-trigger-stmt = 'DROP' sp 'TRIGGER' [sp if-exists] sp table-name ;
+rollbackcmd = "ROLLBACK"
+            | ( "ROLLBACK" , sp , "TRANSACTION" )
+            | ( "ROLLBACK" , sp , "TO" , sp , ident )
+            | ( "ROLLBACK" , sp , "TO" , sp , "SAVEPOINT" , sp , ident ) ;
 
 (* ============================================================================= *)
-(* ALTER TABLE STATEMENT *)
+(* UTILITY                                                                       *)
 (* ============================================================================= *)
 
-alter-table-stmt = 'ALTER' sp 'TABLE' sp table-name sp alter-action ;
+analyzecmd = "ANALYZE"
+           | ( "ANALYZE" , sp , ident ) ;
 
-alter-action = 'RENAME' sp 'TO' sp identifier
-    | 'RENAME' [sp 'COLUMN'] sp identifier sp 'TO' sp identifier
-    | 'ADD' [sp 'COLUMN'] sp column-def
-    | 'DROP' [sp 'COLUMN'] sp identifier ;
-
-(* ============================================================================= *)
-(* EXPRESSIONS *)
-(* ============================================================================= *)
-
-expr = or-expr ;
-
-or-expr = and-expr { ( sp 'OR' sp and-expr ) } ;
-
-and-expr = not-expr { ( sp 'AND' sp not-expr ) } ;
-
-not-expr = ['NOT' sp] comparison-expr ;
-
-comparison-expr = add-expr [sp comparison-op sp add-expr]
-    | add-expr sp 'IS' [sp 'NOT'] sp ('NULL' | 'TRUE' | 'FALSE' | 'DISTINCT' sp 'FROM' sp add-expr)
-    | add-expr [sp 'NOT'] sp 'BETWEEN' sp add-expr sp 'AND' sp add-expr
-    | add-expr [sp 'NOT'] sp 'IN' sp in-target
-    | add-expr [sp 'NOT'] sp like-op sp add-expr [sp 'ESCAPE' sp add-expr]
-    | add-expr sp 'ISNULL'
-    | add-expr sp 'NOTNULL'
-    | add-expr sp 'NOT' sp 'NULL' ;
-
-comparison-op = '=' | '==' | '!=' | '<>' | '<' | '<=' | '>' | '>=' ;
-
-like-op = 'LIKE' | 'GLOB' | 'MATCH' | 'REGEXP' ;
-
-in-target = '(' expr-list ')'
-    | '(' select-stmt ')'
-    | table-name ;
-
-add-expr = mul-expr { ( sp add-op sp mul-expr ) } ;
-
-add-op = '+' | '-' | '||' | '&' | '|' | '<<' | '>>' ;
-
-mul-expr = unary-expr { ( sp mul-op sp unary-expr ) } ;
-
-mul-op = '*' | '/' | '%' ;
-
-unary-expr = [unary-op] primary-expr ;
-
-unary-op = '-' | '+' | '~' | 'NOT' sp ;
-
-primary-expr = literal
-    | db-name '.' identifier '.' identifier
-    | identifier ['.' identifier]
-    | variable
-    | '(' expr ')'
-    | '(' select-stmt ')'
-    | cast-expr
-    | case-expr
-    | function-call
-    | 'EXISTS' sp '(' select-stmt ')'
-    | raise-expr ;
-
-literal = integer-lit | float-lit | string-lit | blob-lit | 'NULL' | 'TRUE' | 'FALSE' | 'CURRENT_TIME' | 'CURRENT_DATE' | 'CURRENT_TIMESTAMP' ;
-
-cast-expr = 'CAST' sp '(' expr sp 'AS' sp type-name ')' ;
-
-case-expr = 'CASE' [sp expr] ( sp 'WHEN' sp expr sp 'THEN' sp expr ) { ( sp 'WHEN' sp expr sp 'THEN' sp expr ) } [sp 'ELSE' sp expr] sp 'END' ;
-
-function-call = identifier sp '(' ['DISTINCT' sp] [function-args] ')' [sp filter-clause] [sp over-clause] ;
-
-function-args = '*' | expr-list ;
-
-filter-clause = 'FILTER' sp '(' 'WHERE' sp expr ')' ;
-
-over-clause = 'OVER' sp '(' window-spec ')'
-    | 'OVER' sp identifier ;
-
-raise-expr = 'RAISE' sp '(' 'IGNORE' ')'
-    | 'RAISE' sp '(' ('ROLLBACK' | 'ABORT' | 'FAIL') sp ',' sp string-lit ')' ;
+pragmacmd = ( "PRAGMA" , sp , ident )
+          | ( "PRAGMA" , sp , ident , sp , "=" , sp , num )
+          | ( "PRAGMA" , sp , ident , "(" , num , ")" ) ;
 
 (* ============================================================================= *)
-(* HELPER RULES *)
+(* ALTER TABLE                                                                   *)
 (* ============================================================================= *)
 
-(* Limit to 1-5 expressions/identifiers in lists *)
-expr-list = expr [ ( sp ',' sp expr ) ] [ ( sp ',' sp expr ) ] [ ( sp ',' sp expr ) ] [ ( sp ',' sp expr ) ] ;
-
-identifier-list = identifier [ ( sp ',' sp identifier ) ] [ ( sp ',' sp identifier ) ] [ ( sp ',' sp identifier ) ] [ ( sp ',' sp identifier ) ] ;
-
-signed-number = ['-' | '+'] (integer-lit | float-lit) ;
-
-(* Simple expressions (no table references or subqueries - for SELECT without FROM) *)
-simple-expr = simple-primary { ( sp simple-binop sp simple-primary ) } ;
-
-simple-primary = simple-literal
-    | variable
-    | '(' simple-expr ')'
-    | 'CASE' ( sp 'WHEN' sp simple-expr sp 'THEN' sp simple-expr ) { ( sp 'WHEN' sp simple-expr sp 'THEN' sp simple-expr ) } [sp 'ELSE' sp simple-expr] sp 'END'
-    | identifier sp '(' [simple-expr-list] ')' ;
-
-simple-literal = integer-lit | float-lit | string-lit | 'NULL' | 'TRUE' | 'FALSE' | 'CURRENT_TIME' | 'CURRENT_DATE' | 'CURRENT_TIMESTAMP' ;
-
-simple-binop = '+' | '-' | '*' | '/' | '%' | '||' | '=' | '!=' | '<' | '>' | '<=' | '>=' | 'AND' | 'OR' ;
-
-simple-expr-list = simple-expr [ ( sp ',' sp simple-expr ) ] [ ( sp ',' sp simple-expr ) ] [ ( sp ',' sp simple-expr ) ] [ ( sp ',' sp simple-expr ) ] ;
+altercmd = ( "ALTER" , sp , "TABLE" , sp , ident , sp , "RENAME" , sp , "TO" , sp , ident )
+         | ( "ALTER" , sp , "TABLE" , sp , ident , sp , "ADD" , sp , "COLUMN" , sp , coldef )
+         | ( "ALTER" , sp , "TABLE" , sp , ident , sp , "DROP" , sp , "COLUMN" , sp , ident ) ;
