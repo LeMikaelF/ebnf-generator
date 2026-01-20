@@ -148,6 +148,27 @@ impl<'g> Generator<'g, ChaChaRng> {
     pub fn with_seed(grammar: &'g Grammar, seed: u64) -> Self {
         Self::new(grammar, ChaChaRng::from_seed(seed))
     }
+
+    /// Create a generator with entropy from the system (non-deterministic).
+    ///
+    /// This is useful for production use cases where you want truly random
+    /// generation. For testing or reproducible scenarios, use [`with_seed`]
+    /// instead.
+    ///
+    /// # Examples
+    /// ```rust
+    /// use ebnf_generator::Generator;
+    ///
+    /// # fn main() {
+    /// let grammar = ebnf::get_grammar(r#"digit = "0" | "1" | "2" ;"#).unwrap();
+    /// let mut generator = Generator::from_entropy(&grammar);
+    /// // Each call produces potentially different output
+    /// let result = generator.generate().unwrap();
+    /// # }
+    /// ```
+    pub fn from_entropy(grammar: &'g Grammar) -> Self {
+        Self::with_seed(grammar, rand::random())
+    }
 }
 
 impl<'g, R: SimpleRng> Generator<'g, R> {
