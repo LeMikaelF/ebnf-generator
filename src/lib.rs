@@ -47,6 +47,10 @@ pub trait SimpleRng {
 pub struct ChaChaRng(ChaCha8Rng);
 
 impl ChaChaRng {
+    /// Create a new ChaCha8-based RNG from a 64-bit seed.
+    ///
+    /// The same seed always produces the same sequence of random numbers,
+    /// ensuring deterministic generation.
     pub fn from_seed(seed: u64) -> Self {
         Self(ChaCha8Rng::seed_from_u64(seed))
     }
