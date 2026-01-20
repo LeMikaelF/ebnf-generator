@@ -182,6 +182,38 @@ pub struct Generator<'g, R: SimpleRng> {
     regex_cache: LruCache<String, rand_regex::Regex>,
 }
 
+/// An iterator over generated strings from a grammar.
+///
+/// Created by calling [`Generator::iter()`]. Each call to `next()` generates
+/// a new string from the grammar.
+///
+/// # Examples
+/// ```rust
+/// use ebnf_generator::Generator;
+///
+/// # fn main() {
+/// let grammar = ebnf::get_grammar(r#"digit = "0" | "1" | "2" ;"#).unwrap();
+/// let mut generator = Generator::with_seed(&grammar, 42);
+///
+/// // Generate first 5 strings
+/// for result in generator.iter().take(5) {
+///     let s = result.unwrap();
+///     println!("Generated: {}", s);
+/// }
+/// # }
+/// ```
+pub struct GeneratorIter<'a, 'g, R: SimpleRng> {
+    generator: &'a mut Generator<'g, R>,
+}
+
+impl<R: SimpleRng> Iterator for GeneratorIter<'_, '_, R> {
+    type Item = Result<String, GeneratorError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        Some(self.generator.generate())
+    }
+}
+
 impl<'g> Generator<'g, ChaChaRng> {
     /// Create a generator with a seed (uses ChaChaRng for determinism).
     ///
@@ -370,6 +402,33 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         let mut buf = String::with_capacity(256);
         self.generate_node_into(&expr.rhs, 0, &mut buf)?;
         Ok(buf)
+    }
+
+    /// Create an iterator that generates strings from the grammar.
+    ///
+    /// The iterator is infinite - it will keep generating strings until you
+    /// stop consuming it. Each call to `next()` generates a new string from
+    /// the first rule in the grammar.
+    ///
+    /// # Examples
+    /// ```rust
+    /// use ebnf_generator::Generator;
+    ///
+    /// # fn main() {
+    /// let grammar = ebnf::get_grammar(r#"digit = "0" | "1" | "2" ;"#).unwrap();
+    /// let mut generator = Generator::with_seed(&grammar, 42);
+    ///
+    /// // Collect first 10 generated strings
+    /// let strings: Vec<_> = generator.iter()
+    ///     .take(10)
+    ///     .filter_map(Result::ok)
+    ///     .collect();
+    ///
+    /// assert_eq!(strings.len(), 10);
+    /// # }
+    /// ```
+    pub fn iter(&mut self) -> GeneratorIter<'_, 'g, R> {
+        GeneratorIter { generator: self }
     }
 
     /// Internal buffer-passing generation method for better performance.
@@ -1717,6 +1776,70 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 expr.push(')');
             }
             assert!(is_valid(&expr).is_ok());
+        }
+    }
+
+    mod iterator_tests {
+        use super::*;
+
+        #[test]
+        fn iter_generates_multiple_strings() {
+            let grammar = ebnf::get_grammar(r#"digit = "0" | "1" | "2" ;"#).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+
+            let strings: Vec<_> = generator.iter()
+                .take(10)
+                .filter_map(Result::ok)
+                .collect();
+
+            assert_eq!(strings.len(), 10);
+            // All should be single digits 0, 1, or 2
+            for s in &strings {
+                assert!(["0", "1", "2"].contains(&s.as_str()));
+            }
+        }
+
+        #[test]
+        fn iter_is_deterministic() {
+            let grammar = ebnf::get_grammar(r#"choice = "a" | "b" | "c" | "d" ;"#).unwrap();
+
+            let mut gen1 = Generator::with_seed(&grammar, 42);
+            let mut gen2 = Generator::with_seed(&grammar, 42);
+
+            let results1: Vec<_> = gen1.iter().take(5).collect();
+            let results2: Vec<_> = gen2.iter().take(5).collect();
+
+            assert_eq!(results1.len(), results2.len());
+            for (r1, r2) in results1.iter().zip(results2.iter()) {
+                assert_eq!(r1.as_ref().ok(), r2.as_ref().ok());
+            }
+        }
+
+        #[test]
+        fn iter_different_seeds_produce_variation() {
+            let grammar = ebnf::get_grammar(r#"choice = "a" | "b" | "c" | "d" ;"#).unwrap();
+
+            let mut gen1 = Generator::with_seed(&grammar, 1);
+            let mut gen2 = Generator::with_seed(&grammar, 2);
+
+            let results1: Vec<String> = gen1.iter()
+                .take(20)
+                .filter_map(Result::ok)
+                .collect();
+            let results2: Vec<String> = gen2.iter()
+                .take(20)
+                .filter_map(Result::ok)
+                .collect();
+
+            // With different seeds, at least some should differ
+            let mut any_different = false;
+            for (r1, r2) in results1.iter().zip(results2.iter()) {
+                if r1 != r2 {
+                    any_different = true;
+                    break;
+                }
+            }
+            assert!(any_different, "Different seeds should produce different output");
         }
     }
 
