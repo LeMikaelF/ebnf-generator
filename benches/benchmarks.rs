@@ -172,6 +172,7 @@ mod config {
         let config = GeneratorConfig {
             max_depth: 500,
             max_repetitions: 2,
+            max_generation_attempts: 10,
         };
         bencher
             .with_inputs(|| Generator::with_config(&grammar, ChaChaRng::from_seed(42), config.clone()))
@@ -184,6 +185,7 @@ mod config {
         let config = GeneratorConfig {
             max_depth: 500,
             max_repetitions: 10,
+            max_generation_attempts: 10,
         };
         bencher
             .with_inputs(|| Generator::with_config(&grammar, ChaChaRng::from_seed(42), config.clone()))

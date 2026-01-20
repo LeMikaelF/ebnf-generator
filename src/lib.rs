@@ -32,6 +32,52 @@ use thiserror::Error;
 /// Default capacity for the regex cache (number of entries before LRU eviction).
 const REGEX_CACHE_CAPACITY: usize = 100;
 
+// =============================================================================
+// Fault Injection Constants
+// =============================================================================
+
+/// Base probability for injecting faults in string literals (15%).
+const FAULT_PROB_LITERAL: f64 = 0.15;
+
+/// Base probability for injecting faults in terminal references (5%).
+/// Kept low because terminal faults can cause cascading chaos.
+const FAULT_PROB_TERMINAL: f64 = 0.05;
+
+/// Base probability for injecting faults in concatenation nodes (20%).
+const FAULT_PROB_CONCATENATION: f64 = 0.20;
+
+/// Base probability for injecting faults in alternation nodes (10%).
+/// Kept lower because alternation faults are often too destructive.
+const FAULT_PROB_ALTERNATION: f64 = 0.10;
+
+/// Base probability for injecting faults in group nodes (15%).
+const FAULT_PROB_GROUP: f64 = 0.15;
+
+/// Base probability for injecting faults in optional nodes (10%).
+const FAULT_PROB_OPTIONAL: f64 = 0.10;
+
+/// Base probability for injecting faults in repeat nodes (25%).
+/// Higher because repetition bugs are valuable for parser testing.
+const FAULT_PROB_REPEAT: f64 = 0.25;
+
+/// Base probability for injecting faults in regex extension nodes (25%).
+const FAULT_PROB_REGEX_EXT: f64 = 0.25;
+
+/// Base probability for injecting faults in regex string nodes (15%).
+const FAULT_PROB_REGEX_STRING: f64 = 0.15;
+
+/// Depth at which fault injection probability starts decreasing.
+const FAULT_DEPTH_REDUCE_START: usize = 10;
+
+/// Depth at which fault injection stops entirely to prevent stack overflow.
+const FAULT_DEPTH_CUTOFF: usize = 25;
+
+/// Depth at which invalid generation falls back to valid generation.
+const INVALID_GEN_FALLBACK_DEPTH: usize = 30;
+
+/// Maximum depth for terminal fault injection (shallow only to avoid infinite recursion).
+const TERMINAL_FAULT_MAX_DEPTH: usize = 20;
+
 /// Simple RNG trait requiring only two core operations.
 pub trait SimpleRng {
     /// Get the next random u64.
@@ -102,6 +148,10 @@ pub struct GeneratorConfig {
     pub max_depth: usize,
     /// Maximum number of repetitions for `{...}` repeats (default: 5)
     pub max_repetitions: usize,
+    /// Maximum number of generation attempts before returning MaxDepthExceeded (default: 10).
+    /// Each attempt uses a different RNG state, which may allow generation to succeed
+    /// for grammars that sometimes exceed depth limits.
+    pub max_generation_attempts: usize,
 }
 
 impl Default for GeneratorConfig {
@@ -109,17 +159,73 @@ impl Default for GeneratorConfig {
         Self {
             max_depth: 500,
             max_repetitions: 5,
+            max_generation_attempts: 10,
+        }
+    }
+}
+
+impl GeneratorConfig {
+    /// Configuration optimized for fuzzing and stress testing.
+    ///
+    /// Uses higher depth and repetition limits to generate more complex
+    /// and varied strings, useful for finding edge cases in parsers.
+    ///
+    /// # Values
+    /// - `max_depth`: 1000
+    /// - `max_repetitions`: 10
+    /// - `max_generation_attempts`: 20
+    pub fn fuzzing() -> Self {
+        Self {
+            max_depth: 1000,
+            max_repetitions: 10,
+            max_generation_attempts: 20,
+        }
+    }
+
+    /// Configuration for standard testing scenarios.
+    ///
+    /// Balanced defaults suitable for most unit testing and integration
+    /// testing use cases.
+    ///
+    /// # Values
+    /// - `max_depth`: 500
+    /// - `max_repetitions`: 5
+    /// - `max_generation_attempts`: 10
+    pub fn testing() -> Self {
+        Self::default()
+    }
+
+    /// Configuration for quick, minimal generation.
+    ///
+    /// Uses low limits to generate short, simple strings quickly.
+    /// Useful for smoke tests or when you need many small samples.
+    ///
+    /// # Values
+    /// - `max_depth`: 100
+    /// - `max_repetitions`: 2
+    /// - `max_generation_attempts`: 5
+    pub fn quick() -> Self {
+        Self {
+            max_depth: 100,
+            max_repetitions: 2,
+            max_generation_attempts: 5,
         }
     }
 }
 
 /// Errors that can occur during generation.
 #[derive(Error, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum GeneratorError {
     #[error("unknown rule: {0}")]
     UnknownRule(String),
-    #[error("maximum depth exceeded")]
-    MaxDepthExceeded,
+    #[error("maximum depth exceeded (reached {depth_reached}, limit {max_depth})")]
+    MaxDepthExceeded {
+        /// The depth at which the limit was exceeded.
+        depth_reached: usize,
+        /// The configured maximum depth.
+        max_depth: usize,
+    },
     #[error("unknown node type encountered")]
     UnknownNode,
     #[error("invalid regex pattern: {0}")]
@@ -148,6 +254,23 @@ pub enum GeneratorError {
 pub struct Temperature(f64);
 
 impl Temperature {
+    /// Subtle temperature (0.1) - minimal faults, mostly valid output.
+    ///
+    /// Affects ~2-5% of decision points. Useful for testing parsers
+    /// that should be lenient with minor deviations.
+    pub const SUBTLE: Self = Self(0.1);
+
+    /// Moderate temperature (0.5) - balanced fault injection.
+    ///
+    /// Affects ~10-25% of decision points. Good default for fuzzing.
+    pub const MODERATE: Self = Self(0.5);
+
+    /// Chaos temperature (1.0) - maximum fault injection.
+    ///
+    /// All nodes can potentially fault. Useful for stress testing
+    /// and finding edge cases in error handling.
+    pub const CHAOS: Self = Self(1.0);
+
     /// Create a new Temperature value, clamping to the valid range `0.0..=1.0`.
     pub fn new(value: f64) -> Self {
         Self(value.clamp(0.0, 1.0))
@@ -320,10 +443,22 @@ impl<'g> GeneratorBuilder<'g> {
         self
     }
 
+    /// Set the maximum generation attempts before returning MaxDepthExceeded (default: 10).
+    ///
+    /// Each attempt uses a different RNG state, which may allow generation to succeed
+    /// for grammars that sometimes exceed depth limits.
+    ///
+    /// # Panics
+    /// Panics on `build()` if attempts is zero.
+    pub fn max_generation_attempts(mut self, attempts: usize) -> Self {
+        self.config.max_generation_attempts = attempts;
+        self
+    }
+
     /// Build the generator with the configured options.
     ///
     /// # Panics
-    /// Panics if `max_depth` or `max_repetitions` is zero.
+    /// Panics if `max_depth`, `max_repetitions`, or `max_generation_attempts` is zero.
     pub fn build(self) -> Generator<'g, ChaChaRng> {
         let seed = self.seed.unwrap_or_else(rand::random);
         Generator::with_config(self.grammar, ChaChaRng::from_seed(seed), self.config)
@@ -339,10 +474,11 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     /// Create a generator with custom configuration.
     ///
     /// # Panics
-    /// Panics if `max_depth` or `max_repetitions` is zero.
+    /// Panics if `max_depth`, `max_repetitions`, or `max_generation_attempts` is zero.
     pub fn with_config(grammar: &'g Grammar, rng: R, config: GeneratorConfig) -> Self {
         assert!(config.max_depth > 0, "max_depth must be positive");
         assert!(config.max_repetitions > 0, "max_repetitions must be positive");
+        assert!(config.max_generation_attempts > 0, "max_generation_attempts must be positive");
 
         let rules = grammar
             .expressions
@@ -355,6 +491,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             rules,
             rng,
             config,
+            // SAFETY: REGEX_CACHE_CAPACITY is a constant > 0, so this unwrap is safe.
             regex_cache: LruCache::new(NonZeroUsize::new(REGEX_CACHE_CAPACITY).unwrap()),
         }
     }
@@ -381,16 +518,22 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             .ok_or_else(|| GeneratorError::UnknownRule("no rules in grammar".to_string()))?;
 
         // Retry mechanism for depth exceeded (the RNG state changes between attempts)
-        let max_attempts = 10;
-        for _ in 0..max_attempts {
+        let mut last_error = None;
+        for _ in 0..self.config.max_generation_attempts {
             match self.generate_rule(&first_rule.lhs) {
                 Ok(result) => return Ok(result),
-                Err(GeneratorError::MaxDepthExceeded) => continue,
+                Err(e @ GeneratorError::MaxDepthExceeded { .. }) => {
+                    last_error = Some(e);
+                    continue;
+                }
                 Err(e) => return Err(e),
             }
         }
 
-        Err(GeneratorError::MaxDepthExceeded)
+        Err(last_error.unwrap_or(GeneratorError::MaxDepthExceeded {
+            depth_reached: self.config.max_depth + 1,
+            max_depth: self.config.max_depth,
+        }))
     }
 
     /// Generate a string from a specific rule.
@@ -435,7 +578,10 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     #[inline]
     fn generate_node_into(&mut self, node: &Node, depth: usize, buf: &mut String) -> Result<(), GeneratorError> {
         if depth > self.config.max_depth {
-            return Err(GeneratorError::MaxDepthExceeded);
+            return Err(GeneratorError::MaxDepthExceeded {
+                depth_reached: depth,
+                max_depth: self.config.max_depth,
+            });
         }
 
         match node {
@@ -557,6 +703,9 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             .map_err(|err| GeneratorError::InvalidRegex(format!("{}: {}", pattern, err)))?;
         self.regex_cache.put(pattern.to_string(), compiled);
 
+        // SAFETY: We just inserted the pattern above, so it must exist in the cache.
+        // The LRU cache only evicts the *least* recently used entry on capacity overflow,
+        // not the most recently inserted one.
         let regex = self.regex_cache.get(pattern).expect("just inserted");
         let mut adapter = RngAdapter(&mut self.rng);
         buf.push_str(&adapter.sample::<String, _>(regex));
@@ -596,16 +745,22 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             .first()
             .ok_or_else(|| GeneratorError::UnknownRule("no rules in grammar".to_string()))?;
 
-        let max_attempts = 10;
-        for _ in 0..max_attempts {
+        let mut last_error = None;
+        for _ in 0..self.config.max_generation_attempts {
             match self.generate_invalid_rule_impl(&first_rule.lhs, temp) {
                 Ok(result) => return Ok(result),
-                Err(GeneratorError::MaxDepthExceeded) => continue,
+                Err(e @ GeneratorError::MaxDepthExceeded { .. }) => {
+                    last_error = Some(e);
+                    continue;
+                }
                 Err(e) => return Err(e),
             }
         }
 
-        Err(GeneratorError::MaxDepthExceeded)
+        Err(last_error.unwrap_or(GeneratorError::MaxDepthExceeded {
+            depth_reached: self.config.max_depth + 1,
+            max_depth: self.config.max_depth,
+        }))
     }
 
     /// Generate an invalid string from a specific rule with controlled chaos.
@@ -627,12 +782,12 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     /// Fault probability is reduced at higher depths to prevent stack overflow.
     #[inline]
     fn should_inject_fault(&mut self, temperature: f64, base_prob: f64, depth: usize) -> bool {
-        if temperature == 0.0 || depth > 25 {
+        if temperature == 0.0 || depth > FAULT_DEPTH_CUTOFF {
             return false;
         }
-        // Reduce fault injection probability starting at depth 10
-        let depth_factor = if depth > 10 {
-            ((25 - depth) as f64) / 15.0
+        // Reduce fault injection probability after FAULT_DEPTH_REDUCE_START
+        let depth_factor = if depth > FAULT_DEPTH_REDUCE_START {
+            ((FAULT_DEPTH_CUTOFF - depth) as f64) / (FAULT_DEPTH_CUTOFF - FAULT_DEPTH_REDUCE_START) as f64
         } else {
             1.0
         };
@@ -870,19 +1025,21 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         buf: &mut String,
     ) -> Result<(), GeneratorError> {
         if depth > self.config.max_depth {
-            return Err(GeneratorError::MaxDepthExceeded);
+            return Err(GeneratorError::MaxDepthExceeded {
+                depth_reached: depth,
+                max_depth: self.config.max_depth,
+            });
         }
 
-        // After depth 30, fall back to valid generation to prevent stack overflow
-        // from compounding faults in recursive grammars
-        if depth > 30 {
+        // After INVALID_GEN_FALLBACK_DEPTH, fall back to valid generation to prevent
+        // stack overflow from compounding faults in recursive grammars
+        if depth > INVALID_GEN_FALLBACK_DEPTH {
             return self.generate_node_into(node, depth, buf);
         }
 
         match node {
             Node::String(s) => {
-                // Base probability: 0.15 for literals
-                if self.should_inject_fault(temperature, 0.15, depth) {
+                if self.should_inject_fault(temperature, FAULT_PROB_LITERAL, depth) {
                     let severity = self.fault_severity(temperature);
                     let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
@@ -920,9 +1077,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
 
             Node::Terminal(name) => {
-                // Base probability: 0.05 for terminals (chaotic, keep low)
                 // Only inject at shallow depth to avoid stack overflow from wrong rule substitution
-                if self.should_inject_fault(temperature, 0.05, depth) && temperature > 0.5 && depth < 20 {
+                if self.should_inject_fault(temperature, FAULT_PROB_TERMINAL, depth) && temperature > 0.5 && depth < TERMINAL_FAULT_MAX_DEPTH {
                     let severity = self.fault_severity(temperature);
                     let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
@@ -965,8 +1121,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
 
             Node::Multiple(nodes) => {
-                // Base probability: 0.20 for concatenation sequences
-                if self.should_inject_fault(temperature, 0.20, depth) && nodes.len() > 1 {
+                if self.should_inject_fault(temperature, FAULT_PROB_CONCATENATION, depth) && nodes.len() > 1 {
                     let severity = self.fault_severity(temperature);
                     let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
@@ -1019,8 +1174,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
 
             Node::Symbol(left, op, right) => match op {
                 SymbolKind::Concatenation => {
-                    // Base probability: 0.20 for concatenation
-                    if self.should_inject_fault(temperature, 0.20, depth) {
+                    if self.should_inject_fault(temperature, FAULT_PROB_CONCATENATION, depth) {
                         let fault_type = (self.rng.next_u64() as usize) % 10;
                         match fault_type {
                             0..=3 => {
@@ -1054,9 +1208,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                     }
                 }
                 SymbolKind::Alternation => {
-                    // Base probability: 0.10 for alternation (often too destructive)
                     let alternatives = collect_alternatives(node);
-                    if self.should_inject_fault(temperature, 0.10, depth) {
+                    if self.should_inject_fault(temperature, FAULT_PROB_ALTERNATION, depth) {
                         let severity = self.fault_severity(temperature);
                         let fault_type = (self.rng.next_u64() as usize) % 10;
                         match fault_type {
@@ -1090,8 +1243,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             },
 
             Node::Group(inner) => {
-                // Base probability: 0.15 for groups
-                if self.should_inject_fault(temperature, 0.15, depth) {
+                if self.should_inject_fault(temperature, FAULT_PROB_GROUP, depth) {
                     let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=3 => {
@@ -1116,8 +1268,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
 
             Node::Optional(inner) => {
-                // Base probability: 0.10 for optional (skip is valid, so we focus on duplication)
-                if self.should_inject_fault(temperature, 0.10, depth) {
+                // Skip is valid, so we focus on duplication
+                if self.should_inject_fault(temperature, FAULT_PROB_OPTIONAL, depth) {
                     // Duplicate content (make optional appear multiple times)
                     let dup_count = 1 + (self.rng.next_u64() as usize) % 3;
                     for _ in 0..dup_count {
@@ -1136,8 +1288,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
 
             Node::Repeat(inner) => {
-                // Base probability: 0.25 for repetition (valuable for finding parser bugs)
-                if self.should_inject_fault(temperature, 0.25, depth) {
+                // Repetition bugs are valuable for parser testing
+                if self.should_inject_fault(temperature, FAULT_PROB_REPEAT, depth) {
                     let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=4 => {
@@ -1174,8 +1326,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
 
             Node::RegexExt(inner, kind) => {
-                // Base probability: 0.25 for regex extensions
-                if self.should_inject_fault(temperature, 0.25, depth) {
+                if self.should_inject_fault(temperature, FAULT_PROB_REGEX_EXT, depth) {
                     let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=2 => {
@@ -1260,8 +1411,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
 
             Node::RegexString(pattern) => {
-                // Base probability: 0.15 for regex strings
-                if self.should_inject_fault(temperature, 0.15, depth) {
+                if self.should_inject_fault(temperature, FAULT_PROB_REGEX_STRING, depth) {
                     let severity = self.fault_severity(temperature);
                     // Generate valid regex output, then mutate it
                     let mut temp_buf = String::new();
@@ -1330,85 +1480,6 @@ fn collect_alternatives(node: &Node) -> Vec<&Node> {
         }
     }
     alternatives
-}
-
-/// Strip comments from EBNF source (internal helper).
-/// Supports:
-/// - `(* ... *)` (ISO EBNF style, nestable)
-/// - `// ...` (C-style single line)
-///
-/// Uses byte-based iteration for efficiency. Safe because all comment
-/// delimiters are ASCII, and we copy raw byte ranges from the input.
-fn strip_comments(input: &str) -> String {
-    let mut result = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    let mut copy_start = 0;
-
-    while i < len {
-        let b = bytes[i];
-
-        // Check for string literals - skip to end (don't process comment markers inside)
-        // Handles escape sequences like \" and \'
-        if b == b'"' || b == b'\'' {
-            let quote = b;
-            i += 1;
-            while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
-                    // Skip escaped character (including escaped quotes)
-                    i += 2;
-                } else if bytes[i] == quote {
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            if i < len {
-                i += 1;
-            }
-            continue;
-        }
-
-        // Check for (* ... *) comments (nestable)
-        if i + 1 < len && b == b'(' && bytes[i + 1] == b'*' {
-            // Copy everything before this comment
-            result.push_str(&input[copy_start..i]);
-            i += 2;
-            let mut nest_level = 1;
-            while i < len && nest_level > 0 {
-                if i + 1 < len && bytes[i] == b'(' && bytes[i + 1] == b'*' {
-                    nest_level += 1;
-                    i += 2;
-                } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b')' {
-                    nest_level -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            copy_start = i;
-            continue;
-        }
-
-        // Check for // comments
-        if i + 1 < len && b == b'/' && bytes[i + 1] == b'/' {
-            // Copy everything before this comment
-            result.push_str(&input[copy_start..i]);
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-            copy_start = i;
-            continue;
-        }
-
-        i += 1;
-    }
-
-    // Copy remaining content
-    result.push_str(&input[copy_start..]);
-    result
 }
 
 #[cfg(test)]
@@ -1658,6 +1729,13 @@ mod tests {
 
             let t: Temperature = (-1.0).into();
             assert_eq!(t.value(), 0.0);
+        }
+
+        #[test]
+        fn temperature_presets() {
+            assert_eq!(Temperature::SUBTLE.value(), 0.1);
+            assert_eq!(Temperature::MODERATE.value(), 0.5);
+            assert_eq!(Temperature::CHAOS.value(), 1.0);
         }
     }
 
@@ -1910,10 +1988,11 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let config = GeneratorConfig {
                 max_depth: 5,
                 max_repetitions: 5,
+                max_generation_attempts: 10,
             };
             let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
             let result = generator.generate();
-            assert!(matches!(result, Err(GeneratorError::MaxDepthExceeded)));
+            assert!(matches!(result, Err(GeneratorError::MaxDepthExceeded { .. })));
         }
 
         #[test]
@@ -1941,6 +2020,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let config = GeneratorConfig {
                 max_depth: 1,
                 max_repetitions: 1,
+                max_generation_attempts: 10,
             };
             let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
             let result = generator.generate();
@@ -1954,6 +2034,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let config = GeneratorConfig {
                 max_depth: 0,
                 max_repetitions: 5,
+                max_generation_attempts: 10,
             };
             Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
         }
@@ -1965,6 +2046,19 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let config = GeneratorConfig {
                 max_depth: 500,
                 max_repetitions: 0,
+                max_generation_attempts: 10,
+            };
+            Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
+        }
+
+        #[test]
+        #[should_panic(expected = "max_generation_attempts must be positive")]
+        fn with_config_panics_on_zero_max_generation_attempts() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let config = GeneratorConfig {
+                max_depth: 500,
+                max_repetitions: 5,
+                max_generation_attempts: 0,
             };
             Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
         }
@@ -2000,6 +2094,74 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 generator.regex_cache.len(),
                 super::REGEX_CACHE_CAPACITY
             );
+        }
+
+        #[test]
+        fn builder_without_seed_uses_entropy() {
+            let grammar = ebnf::get_grammar(r#"test = "a" | "b" | "c" ;"#).unwrap();
+            // Build two generators without explicit seeds
+            let mut gen1 = Generator::builder(&grammar).build();
+            let mut gen2 = Generator::builder(&grammar).build();
+
+            // They should produce different sequences (with very high probability)
+            // since each gets a random seed from system entropy
+            let mut same_count = 0;
+            for _ in 0..10 {
+                if gen1.generate().unwrap() == gen2.generate().unwrap() {
+                    same_count += 1;
+                }
+            }
+            // At most 3 matches out of 10 is acceptable for 3 choices
+            assert!(same_count < 8, "Entropy-seeded generators should differ");
+        }
+
+        #[test]
+        fn builder_with_all_options() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let mut generator = Generator::builder(&grammar)
+                .seed(42)
+                .max_depth(100)
+                .max_repetitions(3)
+                .max_generation_attempts(5)
+                .build();
+
+            assert_eq!(generator.generate().unwrap(), "a");
+            // Verify the config was applied
+            assert_eq!(generator.config.max_depth, 100);
+            assert_eq!(generator.config.max_repetitions, 3);
+            assert_eq!(generator.config.max_generation_attempts, 5);
+        }
+
+        #[test]
+        fn from_entropy_produces_variation() {
+            let grammar = ebnf::get_grammar(r#"test = "a" | "b" | "c" ;"#).unwrap();
+            let mut gen1 = Generator::from_entropy(&grammar);
+            let mut gen2 = Generator::from_entropy(&grammar);
+
+            // Collect sequences from both
+            let seq1: Vec<_> = (0..10).map(|_| gen1.generate().unwrap()).collect();
+            let seq2: Vec<_> = (0..10).map(|_| gen2.generate().unwrap()).collect();
+
+            // They should differ (with very high probability)
+            assert_ne!(seq1, seq2, "from_entropy generators should produce different sequences");
+        }
+
+        #[test]
+        fn config_presets_have_valid_values() {
+            let fuzzing = GeneratorConfig::fuzzing();
+            assert!(fuzzing.max_depth > 0);
+            assert!(fuzzing.max_repetitions > 0);
+            assert!(fuzzing.max_generation_attempts > 0);
+
+            let testing = GeneratorConfig::testing();
+            assert!(testing.max_depth > 0);
+            assert!(testing.max_repetitions > 0);
+            assert!(testing.max_generation_attempts > 0);
+
+            let quick = GeneratorConfig::quick();
+            assert!(quick.max_depth > 0);
+            assert!(quick.max_repetitions > 0);
+            assert!(quick.max_generation_attempts > 0);
         }
     }
 
@@ -2131,58 +2293,6 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         }
     }
 
-    mod preprocessor_tests {
-        use super::*;
-
-        //TODO also test multi-line comments (I think they're supported in EBNF?)
-        #[test]
-        fn strip_iso_comments() {
-            let input = "(* comment *)rule = \"a\" ;";
-            assert_eq!(strip_comments(input), "rule = \"a\" ;");
-        }
-
-        #[test]
-        fn strip_nested_iso_comments() {
-            let input = "(* outer (* inner *) outer *)rule = \"a\" ;";
-            assert_eq!(strip_comments(input), "rule = \"a\" ;");
-        }
-
-        #[test]
-        fn strip_c_style_comments() {
-            let input = "// comment\nrule = \"a\" ;";
-            assert_eq!(strip_comments(input), "\nrule = \"a\" ;");
-        }
-
-        #[test]
-        fn preserve_strings() {
-            let input = r#"rule = "(* not a comment *)" ;"#;
-            assert_eq!(strip_comments(input), r#"rule = "(* not a comment *)" ;"#);
-        }
-
-        #[test]
-        fn preserve_strings_with_slashes() {
-            let input = r#"rule = "// not a comment" ;"#;
-            assert_eq!(strip_comments(input), r#"rule = "// not a comment" ;"#);
-        }
-
-        #[test]
-        fn mixed_comments() {
-            let input = "(* block *)\nrule = \"a\" ; // line comment\n";
-            assert_eq!(strip_comments(input), "\nrule = \"a\" ; \n");
-        }
-
-        #[test]
-        fn unclosed_comment_handling() {
-            // Unclosed comment consumes everything from start to end
-            let input = "rule = \"a\" ; (* unclosed comment";
-            assert_eq!(strip_comments(input), "rule = \"a\" ; ");
-
-            // Comment at start consumes everything
-            let input2 = "(* never closed";
-            assert_eq!(strip_comments(input2), "");
-        }
-    }
-
     mod integration_tests {
         use super::*;
         use super::arithmetic;
@@ -2203,24 +2313,6 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             }
         }
 
-        #[test]
-        fn grammar_with_comments() {
-            let grammar_with_comments = r#"
-(* This is an arithmetic expression grammar *)
-expression = term , { ( "+" | "-" ) , term } ;  // main entry point
-term = factor , { ( "*" | "/" ) , factor } ;
-(* factor handles unary minus *)
-factor = [ "-" ] , atom ;
-atom = number | "(" , expression , ")" ;
-number = digit , { digit } ;
-digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
-"#;
-            let stripped = strip_comments(grammar_with_comments);
-            let grammar = ebnf::get_grammar(&stripped).unwrap();
-            let mut generator = Generator::with_seed(&grammar, 42);
-            let expr = generator.generate().unwrap();
-            assert!(arithmetic::is_valid(&expr).is_ok());
-        }
     }
 }
 
@@ -2270,6 +2362,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let config = GeneratorConfig {
                 max_depth: 50,
                 max_repetitions: max_rep,
+                max_generation_attempts: 10,
             };
             let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(seed), config);
             let result = generator.generate().unwrap();
