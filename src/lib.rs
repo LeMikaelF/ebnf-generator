@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use ebnf::{Expression, Grammar, Node, RegexExtKind, SymbolKind};
 use rand_chacha::ChaCha8Rng;
@@ -7,15 +7,15 @@ use thiserror::Error;
 
 /// Simple RNG trait requiring only two core operations.
 pub trait SimpleRng {
-    /// Get a random u64.
-    fn get_random(&mut self) -> u64;
+    /// Get the next random u64.
+    fn next_u64(&mut self) -> u64;
 
     /// Choose a random element from a slice.
     fn random_choice<'a, T>(&mut self, slice: &'a [T]) -> Option<&'a T> {
         if slice.is_empty() {
             None
         } else {
-            let idx = (self.get_random() as usize) % slice.len();
+            let idx = (self.next_u64() as usize) % slice.len();
             Some(&slice[idx])
         }
     }
@@ -31,7 +31,7 @@ impl ChaChaRng {
 }
 
 impl SimpleRng for ChaChaRng {
-    fn get_random(&mut self) -> u64 {
+    fn next_u64(&mut self) -> u64 {
         use rand::RngCore;
         self.0.next_u64()
     }
@@ -42,16 +42,16 @@ struct RngAdapter<'a, R: SimpleRng>(&'a mut R);
 
 impl<R: SimpleRng> rand::RngCore for RngAdapter<'_, R> {
     fn next_u32(&mut self) -> u32 {
-        self.0.get_random() as u32
+        self.0.next_u64() as u32
     }
 
     fn next_u64(&mut self) -> u64 {
-        self.0.get_random()
+        self.0.next_u64()
     }
 
     fn fill_bytes(&mut self, dest: &mut [u8]) {
         for chunk in dest.chunks_mut(8) {
-            let bytes = self.0.get_random().to_le_bytes();
+            let bytes = self.0.next_u64().to_le_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
     }
@@ -65,7 +65,9 @@ impl<R: SimpleRng> rand::RngCore for RngAdapter<'_, R> {
 /// Configuration for the generator.
 #[derive(Debug, Clone)]
 pub struct GeneratorConfig {
-    /// Maximum recursion depth to prevent infinite recursion (default: 50)
+    /// Maximum recursion depth to prevent infinite recursion (default: 500).
+    /// Note: The generator naturally reduces expansion probability after depth 30
+    /// and stops expanding optional/repeat nodes entirely after depth 80.
     pub max_depth: usize,
     /// Maximum number of repetitions for `{...}` repeats (default: 5)
     pub max_repetitions: usize,
@@ -96,7 +98,8 @@ pub enum GeneratorError {
 /// A deterministic string generator from EBNF grammars.
 pub struct Generator<'g, R: SimpleRng> {
     grammar: &'g Grammar,
-    rules: HashMap<&'g str, &'g Expression>,
+    /// BTreeMap ensures deterministic iteration order for reproducible generation.
+    rules: BTreeMap<&'g str, &'g Expression>,
     rng: R,
     config: GeneratorConfig,
     regex_cache: HashMap<String, rand_regex::Regex>,
@@ -199,9 +202,9 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                     self.generate_node_into(right, depth + 1, buf)
                 }
                 SymbolKind::Alternation => {
-                    let count = count_alternatives(node);
-                    let idx = (self.rng.get_random() as usize) % count;
-                    let chosen = select_alternative(node, idx);
+                    let alternatives = collect_alternatives(node);
+                    let idx = (self.rng.next_u64() as usize) % alternatives.len();
+                    let chosen = alternatives[idx];
                     self.generate_node_into(chosen, depth + 1, buf)
                 }
             },
@@ -212,7 +215,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 // Compute expansion probability only when needed
                 let expansion_probability = Self::expansion_probability(depth);
                 let threshold = (0.5 * expansion_probability * (u64::MAX as f64)) as u64;
-                if expansion_probability > 0.0 && self.rng.get_random() < threshold {
+                if expansion_probability > 0.0 && self.rng.next_u64() < threshold {
                     self.generate_node_into(inner, depth + 1, buf)
                 } else {
                     Ok(())
@@ -225,7 +228,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                     return Ok(());
                 }
                 let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
-                let count = (self.rng.get_random() as usize) % (effective_max + 1);
+                let count = (self.rng.next_u64() as usize) % (effective_max + 1);
                 for _ in 0..count {
                     self.generate_node_into(inner, depth + 1, buf)?;
                 }
@@ -247,7 +250,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                     RegexExtKind::Optional => (0, if expansion_probability > 0.5 { 1 } else { 0 }),
                 };
                 let range = max - min + 1;
-                let count = min + (self.rng.get_random() as usize) % range;
+                let count = min + (self.rng.next_u64() as usize) % range;
                 for _ in 0..count {
                     self.generate_node_into(inner, depth + 1, buf)?;
                 }
@@ -279,14 +282,19 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         use rand::Rng;
         use rand_regex::Regex;
 
-        // Check cache first, compile and cache if not present
-        if !self.regex_cache.contains_key(pattern) {
-            let regex = Regex::compile(pattern, self.config.max_repetitions as u32)
-                .map_err(|e| GeneratorError::InvalidRegex(format!("{}: {}", pattern, e)))?;
-            self.regex_cache.insert(pattern.to_string(), regex);
+        // Fast path: cache hit with single lookup
+        if let Some(regex) = self.regex_cache.get(pattern) {
+            let mut adapter = RngAdapter(&mut self.rng);
+            buf.push_str(&adapter.sample::<String, _>(regex));
+            return Ok(());
         }
 
-        let regex = self.regex_cache.get(pattern).unwrap();
+        // Slow path: compile, cache, and generate
+        let compiled = Regex::compile(pattern, self.config.max_repetitions as u32)
+            .map_err(|err| GeneratorError::InvalidRegex(format!("{}: {}", pattern, err)))?;
+        self.regex_cache.insert(pattern.to_string(), compiled);
+
+        let regex = self.regex_cache.get(pattern).expect("just inserted");
         let mut adapter = RngAdapter(&mut self.rng);
         buf.push_str(&adapter.sample::<String, _>(regex));
         Ok(())
@@ -354,14 +362,14 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             return false;
         }
         // Use normalized probability comparison to avoid overflow
-        let roll = self.rng.get_random() as f64 / u64::MAX as f64;
+        let roll = self.rng.next_u64() as f64 / u64::MAX as f64;
         roll < temperature * base_prob * depth_factor
     }
 
     /// Get a severity value (0.0 to temperature) for fault intensity.
     #[inline]
     fn fault_severity(&mut self, temperature: f64) -> f64 {
-        let roll = self.rng.get_random() as f64 / u64::MAX as f64;
+        let roll = self.rng.next_u64() as f64 / u64::MAX as f64;
         roll * temperature
     }
 
@@ -375,13 +383,13 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         let mut result: Vec<char> = Vec::with_capacity(chars.len() + 4);
 
         // Fault type selection based on severity
-        let fault_roll = self.rng.get_random() as f64 / u64::MAX as f64;
+        let fault_roll = self.rng.next_u64() as f64 / u64::MAX as f64;
 
         if fault_roll < 0.3 {
             // Deletion: remove some characters
             let delete_count = ((chars.len() as f64 * severity).ceil() as usize).max(1).min(chars.len());
             let start_idx = if chars.len() > delete_count {
-                (self.rng.get_random() as usize) % (chars.len() - delete_count + 1)
+                (self.rng.next_u64() as usize) % (chars.len() - delete_count + 1)
             } else {
                 0
             };
@@ -393,7 +401,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         } else if fault_roll < 0.6 {
             // Insertion: add random characters
             let insert_count = ((4.0 * severity).ceil() as usize).max(1);
-            let insert_pos = (self.rng.get_random() as usize) % (chars.len() + 1);
+            let insert_pos = (self.rng.next_u64() as usize) % (chars.len() + 1);
             for (i, &c) in chars.iter().enumerate() {
                 if i == insert_pos {
                     for _ in 0..insert_count {
@@ -412,7 +420,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             let mutate_count = ((chars.len() as f64 * severity).ceil() as usize).max(1);
             let mut mutated = 0;
             for &c in &chars {
-                if mutated < mutate_count && self.rng.get_random() % 3 == 0 {
+                if mutated < mutate_count && self.rng.next_u64() % 3 == 0 {
                     result.push(self.similar_char(c));
                     mutated += 1;
                 } else {
@@ -421,7 +429,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
             // Ensure at least one mutation
             if mutated == 0 && !result.is_empty() {
-                let idx = (self.rng.get_random() as usize) % result.len();
+                let idx = (self.rng.next_u64() as usize) % result.len();
                 result[idx] = self.similar_char(result[idx]);
             }
         }
@@ -449,7 +457,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     #[inline]
     fn random_printable_char(&mut self) -> char {
         const PRINTABLE: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!@#$%^&*()-_=+[]{}|;:',.<>?/~`";
-        PRINTABLE[(self.rng.get_random() as usize) % PRINTABLE.len()] as char
+        PRINTABLE[(self.rng.next_u64() as usize) % PRINTABLE.len()] as char
     }
 
     /// Get a similar character (for typo-like mutations).
@@ -500,7 +508,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             ')' => ['(', ']', '}', '0'],
             _ => return self.random_printable_char(),
         };
-        similar[(self.rng.get_random() as usize) % similar.len()]
+        similar[(self.rng.next_u64() as usize) % similar.len()]
     }
 
     /// Inject unicode faults into a string.
@@ -508,7 +516,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         let chars: Vec<char> = s.chars().collect();
         let mut result = String::with_capacity(s.len() + 8);
 
-        let fault_type = (self.rng.get_random() as usize) % 3;
+        let fault_type = (self.rng.next_u64() as usize) % 3;
 
         match fault_type {
             0 => {
@@ -518,8 +526,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 let mut injected = 0;
                 for &c in &chars {
                     result.push(c);
-                    if injected < inject_count && self.rng.get_random() % 3 == 0 {
-                        let zwc = zwchars[(self.rng.get_random() as usize) % zwchars.len()];
+                    if injected < inject_count && self.rng.next_u64() % 3 == 0 {
+                        let zwc = zwchars[(self.rng.next_u64() as usize) % zwchars.len()];
                         result.push(zwc);
                         injected += 1;
                     }
@@ -549,7 +557,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                         'X' => '\u{0425}', // Cyrillic Х
                         _ => c,
                     };
-                    if homoglyph != c && (self.rng.get_random() as f64 / u64::MAX as f64) < severity {
+                    if homoglyph != c && (self.rng.next_u64() as f64 / u64::MAX as f64) < severity {
                         result.push(homoglyph);
                     } else {
                         result.push(c);
@@ -563,8 +571,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 let mut injected = 0;
                 for &c in &chars {
                     result.push(c);
-                    if injected < inject_count && self.rng.get_random() % 4 == 0 {
-                        let ws = ws_chars[(self.rng.get_random() as usize) % ws_chars.len()];
+                    if injected < inject_count && self.rng.next_u64() % 4 == 0 {
+                        let ws = ws_chars[(self.rng.next_u64() as usize) % ws_chars.len()];
                         result.push(ws);
                         injected += 1;
                     }
@@ -598,7 +606,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 // Base probability: 0.15 for literals
                 if self.should_inject_fault(temperature, 0.15, depth) {
                     let severity = self.fault_severity(temperature);
-                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=3 => {
                             // Mutation (40%)
@@ -613,7 +621,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                             let chars: Vec<char> = s.chars().collect();
                             for (i, &c) in chars.iter().enumerate() {
                                 buf.push(c);
-                                if i < chars.len() - 1 && self.rng.get_random() % 3 == 0 {
+                                if i < chars.len() - 1 && self.rng.next_u64() % 3 == 0 {
                                     buf.push(' ');
                                 }
                             }
@@ -638,7 +646,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 // Only inject at shallow depth to avoid stack overflow from wrong rule substitution
                 if self.should_inject_fault(temperature, 0.05, depth) && temperature > 0.5 && depth < 20 {
                     let severity = self.fault_severity(temperature);
-                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=2 => {
                             // Wrong rule substitution (30% of faults, high temp only, shallow depth)
@@ -646,7 +654,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                             let rule_count = self.rules.len();
                             if rule_count > 1 {
                                 // Select a random rule that isn't the current one
-                                let skip_count = (self.rng.get_random() as usize) % (rule_count - 1);
+                                let skip_count = (self.rng.next_u64() as usize) % (rule_count - 1);
                                 let other = self.rules.keys()
                                     .filter(|&&r| r != name.as_str())
                                     .nth(skip_count);
@@ -682,11 +690,11 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 // Base probability: 0.20 for concatenation sequences
                 if self.should_inject_fault(temperature, 0.20, depth) && nodes.len() > 1 {
                     let severity = self.fault_severity(temperature);
-                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=3 => {
                             // Skip element (40%)
-                            let skip_idx = (self.rng.get_random() as usize) % nodes.len();
+                            let skip_idx = (self.rng.next_u64() as usize) % nodes.len();
                             for (i, n) in nodes.iter().enumerate() {
                                 if i != skip_idx {
                                     self.generate_invalid_node_into(n, depth + 1, temperature, buf)?;
@@ -695,7 +703,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                         }
                         4..=5 => {
                             // Duplicate element (20%)
-                            let dup_idx = (self.rng.get_random() as usize) % nodes.len();
+                            let dup_idx = (self.rng.next_u64() as usize) % nodes.len();
                             for (i, n) in nodes.iter().enumerate() {
                                 self.generate_invalid_node_into(n, depth + 1, temperature, buf)?;
                                 if i == dup_idx {
@@ -707,7 +715,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                             // Swap adjacent (20%)
                             let mut order: Vec<usize> = (0..nodes.len()).collect();
                             if nodes.len() >= 2 {
-                                let swap_idx = (self.rng.get_random() as usize) % (nodes.len() - 1);
+                                let swap_idx = (self.rng.next_u64() as usize) % (nodes.len() - 1);
                                 order.swap(swap_idx, swap_idx + 1);
                             }
                             for &i in &order {
@@ -735,11 +743,11 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 SymbolKind::Concatenation => {
                     // Base probability: 0.20 for concatenation
                     if self.should_inject_fault(temperature, 0.20, depth) {
-                        let fault_type = (self.rng.get_random() as usize) % 10;
+                        let fault_type = (self.rng.next_u64() as usize) % 10;
                         match fault_type {
                             0..=3 => {
                                 // Skip one side (40%)
-                                if self.rng.get_random() % 2 == 0 {
+                                if self.rng.next_u64() % 2 == 0 {
                                     self.generate_invalid_node_into(left, depth + 1, temperature, buf)
                                 } else {
                                     self.generate_invalid_node_into(right, depth + 1, temperature, buf)
@@ -769,9 +777,10 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 }
                 SymbolKind::Alternation => {
                     // Base probability: 0.10 for alternation (often too destructive)
+                    let alternatives = collect_alternatives(node);
                     if self.should_inject_fault(temperature, 0.10, depth) {
                         let severity = self.fault_severity(temperature);
-                        let fault_type = (self.rng.get_random() as usize) % 10;
+                        let fault_type = (self.rng.next_u64() as usize) % 10;
                         match fault_type {
                             0..=4 => {
                                 // Invalid branch (garbage) (50%)
@@ -780,26 +789,23 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                             }
                             5..=7 => {
                                 // Mixed branches (concatenate outputs from multiple branches) (30%)
-                                let count = count_alternatives(node);
-                                let idx1 = (self.rng.get_random() as usize) % count;
-                                let idx2 = (self.rng.get_random() as usize) % count;
-                                let chosen1 = select_alternative(node, idx1);
-                                let chosen2 = select_alternative(node, idx2);
+                                let idx1 = (self.rng.next_u64() as usize) % alternatives.len();
+                                let idx2 = (self.rng.next_u64() as usize) % alternatives.len();
+                                let chosen1 = alternatives[idx1];
+                                let chosen2 = alternatives[idx2];
                                 self.generate_invalid_node_into(chosen1, depth + 1, temperature, buf)?;
                                 self.generate_invalid_node_into(chosen2, depth + 1, temperature, buf)
                             }
                             _ => {
                                 // Normal selection with child faulting (20%)
-                                let count = count_alternatives(node);
-                                let idx = (self.rng.get_random() as usize) % count;
-                                let chosen = select_alternative(node, idx);
+                                let idx = (self.rng.next_u64() as usize) % alternatives.len();
+                                let chosen = alternatives[idx];
                                 self.generate_invalid_node_into(chosen, depth + 1, temperature, buf)
                             }
                         }
                     } else {
-                        let count = count_alternatives(node);
-                        let idx = (self.rng.get_random() as usize) % count;
-                        let chosen = select_alternative(node, idx);
+                        let idx = (self.rng.next_u64() as usize) % alternatives.len();
+                        let chosen = alternatives[idx];
                         self.generate_invalid_node_into(chosen, depth + 1, temperature, buf)
                     }
                 }
@@ -808,7 +814,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             Node::Group(inner) => {
                 // Base probability: 0.15 for groups
                 if self.should_inject_fault(temperature, 0.15, depth) {
-                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=3 => {
                             // Incomplete recursion simulation (missing close) - add opening marker (40%)
@@ -835,7 +841,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 // Base probability: 0.10 for optional (skip is valid, so we focus on duplication)
                 if self.should_inject_fault(temperature, 0.10, depth) {
                     // Duplicate content (make optional appear multiple times)
-                    let dup_count = 1 + (self.rng.get_random() as usize) % 3;
+                    let dup_count = 1 + (self.rng.next_u64() as usize) % 3;
                     for _ in 0..dup_count {
                         self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
                     }
@@ -843,7 +849,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 } else {
                     let expansion_probability = Self::expansion_probability(depth);
                     let threshold = (0.5 * expansion_probability * (u64::MAX as f64)) as u64;
-                    if expansion_probability > 0.0 && self.rng.get_random() < threshold {
+                    if expansion_probability > 0.0 && self.rng.next_u64() < threshold {
                         self.generate_invalid_node_into(inner, depth + 1, temperature, buf)
                     } else {
                         Ok(())
@@ -854,7 +860,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             Node::Repeat(inner) => {
                 // Base probability: 0.25 for repetition (valuable for finding parser bugs)
                 if self.should_inject_fault(temperature, 0.25, depth) {
-                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=4 => {
                             // Overcount: generate 2x max_repetitions (50%)
@@ -868,7 +874,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                             // Normal behavior with child faulting (50%)
                             let expansion_probability = Self::expansion_probability(depth);
                             let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
-                            let count = (self.rng.get_random() as usize) % (effective_max + 1);
+                            let count = (self.rng.next_u64() as usize) % (effective_max + 1);
                             for _ in 0..count {
                                 self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
                             }
@@ -881,7 +887,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                         return Ok(());
                     }
                     let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
-                    let count = (self.rng.get_random() as usize) % (effective_max + 1);
+                    let count = (self.rng.next_u64() as usize) % (effective_max + 1);
                     for _ in 0..count {
                         self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
                     }
@@ -892,7 +898,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             Node::RegexExt(inner, kind) => {
                 // Base probability: 0.25 for regex extensions
                 if self.should_inject_fault(temperature, 0.25, depth) {
-                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=2 => {
                             // Undercount (30%): for + generate 0, for others go below min
@@ -925,7 +931,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                                 RegexExtKind::Optional => (0, 1),
                             };
                             // Off by one: either min-1 (if min > 0) or max+1
-                            let count = if min > 0 && self.rng.get_random() % 2 == 0 {
+                            let count = if min > 0 && self.rng.next_u64() % 2 == 0 {
                                 min - 1
                             } else {
                                 max + 1
@@ -945,7 +951,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                                 RegexExtKind::Optional => (0, if expansion_probability > 0.5 { 1 } else { 0 }),
                             };
                             let range = max - min + 1;
-                            let count = min + (self.rng.get_random() as usize) % range;
+                            let count = min + (self.rng.next_u64() as usize) % range;
                             for _ in 0..count {
                                 self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
                             }
@@ -967,7 +973,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                         RegexExtKind::Optional => (0, if expansion_probability > 0.5 { 1 } else { 0 }),
                     };
                     let range = max - min + 1;
-                    let count = min + (self.rng.get_random() as usize) % range;
+                    let count = min + (self.rng.next_u64() as usize) % range;
                     for _ in 0..count {
                         self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
                     }
@@ -983,7 +989,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                     let mut temp_buf = String::new();
                     self.generate_from_regex_into(pattern, &mut temp_buf)?;
 
-                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    let fault_type = (self.rng.next_u64() as usize) % 10;
                     match fault_type {
                         0..=4 => {
                             // Mutate output (50%)
@@ -1003,7 +1009,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                         7..=8 => {
                             // Inject chars (20%)
                             let chars: Vec<char> = temp_buf.chars().collect();
-                            let inject_pos = if chars.is_empty() { 0 } else { (self.rng.get_random() as usize) % chars.len() };
+                            let inject_pos = if chars.is_empty() { 0 } else { (self.rng.next_u64() as usize) % chars.len() };
                             for (i, c) in chars.iter().enumerate() {
                                 if i == inject_pos {
                                     buf.push(self.random_printable_char());
@@ -1027,31 +1033,25 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     }
 }
 
-/// Count alternatives in an alternation chain without allocating.
+/// Collect all leaf alternatives from an alternation chain into a vector.
+/// Uses iterative traversal with explicit stack to avoid unbounded recursion.
+/// This is O(n) where n is the number of alternatives.
 #[inline]
-fn count_alternatives(node: &Node) -> usize {
-    match node {
-        Node::Symbol(left, SymbolKind::Alternation, right) => {
-            count_alternatives(left) + count_alternatives(right)
-        }
-        _ => 1,
-    }
-}
+fn collect_alternatives(node: &Node) -> Vec<&Node> {
+    let mut alternatives = Vec::new();
+    let mut stack = vec![node];
 
-/// Select the nth alternative from an alternation chain by index.
-#[inline]
-fn select_alternative(node: &Node, index: usize) -> &Node {
-    match node {
-        Node::Symbol(left, SymbolKind::Alternation, right) => {
-            let left_count = count_alternatives(left);
-            if index < left_count {
-                select_alternative(left, index)
-            } else {
-                select_alternative(right, index - left_count)
+    while let Some(current) = stack.pop() {
+        match current {
+            Node::Symbol(left, SymbolKind::Alternation, right) => {
+                // Push right first so left is processed first (maintains order)
+                stack.push(right);
+                stack.push(left);
             }
+            _ => alternatives.push(current),
         }
-        _ => node,
     }
+    alternatives
 }
 
 /// Strip comments from EBNF source.
@@ -1072,11 +1072,19 @@ pub fn strip_comments(input: &str) -> String {
         let b = bytes[i];
 
         // Check for string literals - skip to end (don't process comment markers inside)
+        // Handles escape sequences like \" and \'
         if b == b'"' || b == b'\'' {
             let quote = b;
             i += 1;
-            while i < len && bytes[i] != quote {
-                i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    // Skip escaped character (including escaped quotes)
+                    i += 2;
+                } else if bytes[i] == quote {
+                    break;
+                } else {
+                    i += 1;
+                }
             }
             if i < len {
                 i += 1;
