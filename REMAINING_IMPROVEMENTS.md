@@ -208,6 +208,5 @@ generator.iter().take(100).collect::<Result<Vec<_>, _>>()
 
 ## Priority Order
 
-1. **High (Do before 1.0):** ~~Items 1, 8, 9, 10~~ ✓ COMPLETED
-2. **Medium:** Items 2, 3, 5, 11, 12
-3. **Low:** Items 4, 6, 7, 13, 14, 15, 16
+1. **Medium:** Items 2, 3, 5, 11, 12
+2. **Low:** Items 4, 6, 7, 13, 14, 15, 16
