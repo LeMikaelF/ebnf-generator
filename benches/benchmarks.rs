@@ -1,5 +1,5 @@
 use divan::{black_box, Bencher};
-use ebnf_generator::{arithmetic, ChaChaRng, Generator, GeneratorConfig};
+use ebnf_generator::{ChaChaRng, Generator, GeneratorConfig};
 
 fn main() {
     divan::main();
@@ -156,31 +156,6 @@ mod node_types {
         bencher
             .with_inputs(|| Generator::with_seed(&grammar, 42))
             .bench_values(|mut g| black_box(g.generate().unwrap()));
-    }
-}
-
-// ============================================================================
-// Validation Benchmarks
-// ============================================================================
-
-mod validation {
-    use super::*;
-
-    #[divan::bench]
-    fn validate_simple_expression(bencher: Bencher) {
-        bencher.bench(|| black_box(arithmetic::is_valid("1+2*3")));
-    }
-
-    #[divan::bench]
-    fn validate_complex_expression(bencher: Bencher) {
-        let complex_expr = "((1+2)*(3-4))/((5+6)*(7-8))+-9*-10";
-        bencher.bench(|| black_box(arithmetic::is_valid(complex_expr)));
-    }
-
-    #[divan::bench]
-    fn validate_deeply_nested(bencher: Bencher) {
-        let nested = "(((((((((1+2)))))))))";
-        bencher.bench(|| black_box(arithmetic::is_valid(nested)));
     }
 }
 

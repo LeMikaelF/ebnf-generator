@@ -1308,211 +1308,211 @@ fn strip_comments(input: &str) -> String {
     result
 }
 
-/// Arithmetic expression validator using recursive descent parsing.
-pub mod arithmetic {
-    use thiserror::Error;
+#[cfg(test)]
+mod tests {
+    /// Arithmetic expression validator using recursive descent parsing.
+    /// Test-only module for validating generated arithmetic expressions.
+    pub(super) mod arithmetic {
+        use thiserror::Error;
 
-    /// Maximum recursion depth for the arithmetic parser to prevent stack overflow.
-    const MAX_PARSE_DEPTH: usize = 100;
+        /// Maximum recursion depth for the arithmetic parser to prevent stack overflow.
+        const MAX_PARSE_DEPTH: usize = 100;
 
-    #[derive(Error, Debug, PartialEq)]
-    pub enum ValidationError {
-        #[error("unexpected character '{0}' at position {1}")]
-        UnexpectedChar(char, usize),
-        #[error("unexpected end of input")]
-        UnexpectedEnd,
-        #[error("expected expression at position {0}")]
-        ExpectedExpression(usize),
-        #[error("trailing characters after position {0}")]
-        TrailingChars(usize),
-        #[error("expression nesting too deep (max depth: {0})")]
-        TooDeep(usize),
-    }
-
-    #[derive(Debug, Clone, PartialEq)]
-    enum Token {
-        Number(String),
-        Plus,
-        Minus,
-        Star,
-        Slash,
-        LParen,
-        RParen,
-        Eof,
-    }
-
-    struct Lexer<'a> {
-        input: &'a str,
-        chars: Vec<char>,
-        pos: usize,
-    }
-
-    impl<'a> Lexer<'a> {
-        fn new(input: &'a str) -> Self {
-            Self {
-                input,
-                chars: input.chars().collect(),
-                pos: 0,
-            }
+        #[derive(Error, Debug, PartialEq)]
+        pub enum ValidationError {
+            #[error("unexpected character '{0}' at position {1}")]
+            UnexpectedChar(char, usize),
+            #[error("unexpected end of input")]
+            UnexpectedEnd,
+            #[error("expected expression at position {0}")]
+            ExpectedExpression(usize),
+            #[error("trailing characters after position {0}")]
+            TrailingChars(usize),
+            #[error("expression nesting too deep (max depth: {0})")]
+            TooDeep(usize),
         }
 
-        fn skip_whitespace(&mut self) {
-            while self.pos < self.chars.len() && self.chars[self.pos].is_whitespace() {
-                self.pos += 1;
-            }
+        #[derive(Debug, Clone, PartialEq)]
+        enum Token {
+            Number(String),
+            Plus,
+            Minus,
+            Star,
+            Slash,
+            LParen,
+            RParen,
+            Eof,
         }
 
-        fn next_token(&mut self) -> Result<Token, ValidationError> {
-            self.skip_whitespace();
+        struct Lexer<'a> {
+            input: &'a str,
+            chars: Vec<char>,
+            pos: usize,
+        }
 
-            if self.pos >= self.chars.len() {
-                return Ok(Token::Eof);
+        impl<'a> Lexer<'a> {
+            fn new(input: &'a str) -> Self {
+                Self {
+                    input,
+                    chars: input.chars().collect(),
+                    pos: 0,
+                }
             }
 
-            let c = self.chars[self.pos];
-
-            if c.is_ascii_digit() {
-                let start = self.pos;
-                while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
+            fn skip_whitespace(&mut self) {
+                while self.pos < self.chars.len() && self.chars[self.pos].is_whitespace() {
                     self.pos += 1;
                 }
-                return Ok(Token::Number(self.input[start..self.pos].to_string()));
             }
 
-            self.pos += 1;
-            match c {
-                '+' => Ok(Token::Plus),
-                '-' => Ok(Token::Minus),
-                '*' => Ok(Token::Star),
-                '/' => Ok(Token::Slash),
-                '(' => Ok(Token::LParen),
-                ')' => Ok(Token::RParen),
-                _ => Err(ValidationError::UnexpectedChar(c, self.pos - 1)),
+            fn next_token(&mut self) -> Result<Token, ValidationError> {
+                self.skip_whitespace();
+
+                if self.pos >= self.chars.len() {
+                    return Ok(Token::Eof);
+                }
+
+                let c = self.chars[self.pos];
+
+                if c.is_ascii_digit() {
+                    let start = self.pos;
+                    while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
+                        self.pos += 1;
+                    }
+                    return Ok(Token::Number(self.input[start..self.pos].to_string()));
+                }
+
+                self.pos += 1;
+                match c {
+                    '+' => Ok(Token::Plus),
+                    '-' => Ok(Token::Minus),
+                    '*' => Ok(Token::Star),
+                    '/' => Ok(Token::Slash),
+                    '(' => Ok(Token::LParen),
+                    ')' => Ok(Token::RParen),
+                    _ => Err(ValidationError::UnexpectedChar(c, self.pos - 1)),
+                }
+            }
+
+            fn current_pos(&self) -> usize {
+                self.pos
             }
         }
 
-        fn current_pos(&self) -> usize {
-            self.pos
-        }
-    }
-
-    struct Parser<'a> {
-        lexer: Lexer<'a>,
-        current: Token,
-        depth: usize,
-    }
-
-    impl<'a> Parser<'a> {
-        fn new(input: &'a str) -> Result<Self, ValidationError> {
-            let mut lexer = Lexer::new(input);
-            let current = lexer.next_token()?;
-            Ok(Self { lexer, current, depth: 0 })
+        struct Parser<'a> {
+            lexer: Lexer<'a>,
+            current: Token,
+            depth: usize,
         }
 
-        fn check_depth(&self) -> Result<(), ValidationError> {
-            if self.depth > MAX_PARSE_DEPTH {
-                Err(ValidationError::TooDeep(MAX_PARSE_DEPTH))
-            } else {
+        impl<'a> Parser<'a> {
+            fn new(input: &'a str) -> Result<Self, ValidationError> {
+                let mut lexer = Lexer::new(input);
+                let current = lexer.next_token()?;
+                Ok(Self { lexer, current, depth: 0 })
+            }
+
+            fn check_depth(&self) -> Result<(), ValidationError> {
+                if self.depth > MAX_PARSE_DEPTH {
+                    Err(ValidationError::TooDeep(MAX_PARSE_DEPTH))
+                } else {
+                    Ok(())
+                }
+            }
+
+            fn advance(&mut self) -> Result<(), ValidationError> {
+                self.current = self.lexer.next_token()?;
+                Ok(())
+            }
+
+            /// expression → term ( ("+" | "-") term )*
+            fn parse_expression(&mut self) -> Result<(), ValidationError> {
+                self.parse_term()?;
+
+                loop {
+                    match &self.current {
+                        Token::Plus | Token::Minus => {
+                            self.advance()?;
+                            self.parse_term()?;
+                        }
+                        _ => break,
+                    }
+                }
+
+                Ok(())
+            }
+
+            /// term → factor ( ("*" | "/") factor )*
+            fn parse_term(&mut self) -> Result<(), ValidationError> {
+                self.parse_factor()?;
+
+                loop {
+                    match &self.current {
+                        Token::Star | Token::Slash => {
+                            self.advance()?;
+                            self.parse_factor()?;
+                        }
+                        _ => break,
+                    }
+                }
+
+                Ok(())
+            }
+
+            /// factor → "-"? atom
+            fn parse_factor(&mut self) -> Result<(), ValidationError> {
+                if self.current == Token::Minus {
+                    self.advance()?;
+                }
+                self.parse_atom()
+            }
+
+            /// atom → number | "(" expression ")"
+            fn parse_atom(&mut self) -> Result<(), ValidationError> {
+                match &self.current {
+                    Token::Number(_) => {
+                        self.advance()?;
+                        Ok(())
+                    }
+                    Token::LParen => {
+                        self.depth += 1;
+                        self.check_depth()?;
+                        self.advance()?;
+                        self.parse_expression()?;
+                        self.depth -= 1;
+                        if self.current != Token::RParen {
+                            return Err(ValidationError::ExpectedExpression(self.lexer.current_pos()));
+                        }
+                        self.advance()?;
+                        Ok(())
+                    }
+                    Token::Eof => Err(ValidationError::UnexpectedEnd),
+                    _ => Err(ValidationError::ExpectedExpression(self.lexer.current_pos())),
+                }
+            }
+
+            fn parse(&mut self) -> Result<(), ValidationError> {
+                // Handle empty input
+                if self.current == Token::Eof {
+                    return Err(ValidationError::UnexpectedEnd);
+                }
+
+                self.parse_expression()?;
+
+                if self.current != Token::Eof {
+                    return Err(ValidationError::TrailingChars(self.lexer.current_pos()));
+                }
+
                 Ok(())
             }
         }
 
-        fn advance(&mut self) -> Result<(), ValidationError> {
-            self.current = self.lexer.next_token()?;
-            Ok(())
-        }
-
-        /// expression → term ( ("+" | "-") term )*
-        fn parse_expression(&mut self) -> Result<(), ValidationError> {
-            self.parse_term()?;
-
-            loop {
-                match &self.current {
-                    Token::Plus | Token::Minus => {
-                        self.advance()?;
-                        self.parse_term()?;
-                    }
-                    _ => break,
-                }
-            }
-
-            Ok(())
-        }
-
-        /// term → factor ( ("*" | "/") factor )*
-        fn parse_term(&mut self) -> Result<(), ValidationError> {
-            self.parse_factor()?;
-
-            loop {
-                match &self.current {
-                    Token::Star | Token::Slash => {
-                        self.advance()?;
-                        self.parse_factor()?;
-                    }
-                    _ => break,
-                }
-            }
-
-            Ok(())
-        }
-
-        /// factor → "-"? atom
-        fn parse_factor(&mut self) -> Result<(), ValidationError> {
-            if self.current == Token::Minus {
-                self.advance()?;
-            }
-            self.parse_atom()
-        }
-
-        /// atom → number | "(" expression ")"
-        fn parse_atom(&mut self) -> Result<(), ValidationError> {
-            match &self.current {
-                Token::Number(_) => {
-                    self.advance()?;
-                    Ok(())
-                }
-                Token::LParen => {
-                    self.depth += 1;
-                    self.check_depth()?;
-                    self.advance()?;
-                    self.parse_expression()?;
-                    self.depth -= 1;
-                    if self.current != Token::RParen {
-                        return Err(ValidationError::ExpectedExpression(self.lexer.current_pos()));
-                    }
-                    self.advance()?;
-                    Ok(())
-                }
-                Token::Eof => Err(ValidationError::UnexpectedEnd),
-                _ => Err(ValidationError::ExpectedExpression(self.lexer.current_pos())),
-            }
-        }
-
-        fn parse(&mut self) -> Result<(), ValidationError> {
-            // Handle empty input
-            if self.current == Token::Eof {
-                return Err(ValidationError::UnexpectedEnd);
-            }
-
-            self.parse_expression()?;
-
-            if self.current != Token::Eof {
-                return Err(ValidationError::TrailingChars(self.lexer.current_pos()));
-            }
-
-            Ok(())
+        /// Validate that a string is a valid arithmetic expression.
+        pub fn is_valid(expression: &str) -> Result<(), ValidationError> {
+            let mut parser = Parser::new(expression)?;
+            parser.parse()
         }
     }
-
-    /// Validate that a string is a valid arithmetic expression.
-    pub fn is_valid(expression: &str) -> Result<(), ValidationError> {
-        let mut parser = Parser::new(expression)?;
-        parser.parse()
-    }
-}
-
-#[cfg(test)]
-mod tests {
     use super::*;
 
     const ARITHMETIC_GRAMMAR: &str = r#"
@@ -1525,7 +1525,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 "#;
 
     mod validator_tests {
-        use crate::arithmetic::{is_valid, ValidationError};
+        use super::arithmetic::{is_valid, ValidationError};
 
         #[test]
         fn valid_numbers() {
@@ -1635,6 +1635,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
     mod generator_tests {
         use super::*;
+        use super::arithmetic;
 
         fn get_grammar() -> Grammar {
             ebnf::get_grammar(ARITHMETIC_GRAMMAR).unwrap()
@@ -1974,6 +1975,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
     mod integration_tests {
         use super::*;
+        use super::arithmetic;
 
         #[test]
         fn arithmetic_integration_large_sample() {
@@ -2015,6 +2017,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 #[cfg(test)]
 mod proptest_tests {
     use super::*;
+    use crate::tests::arithmetic;
     use proptest::prelude::*;
 
     const ARITHMETIC_GRAMMAR: &str = r#"
@@ -2071,6 +2074,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 #[cfg(test)]
 mod invalid_generation_tests {
     use super::*;
+    use crate::tests::arithmetic;
 
     const ARITHMETIC_GRAMMAR: &str = r#"
 expression = term , { ( "+" | "-" ) , term } ;
