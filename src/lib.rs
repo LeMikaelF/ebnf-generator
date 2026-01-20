@@ -157,7 +157,13 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     }
 
     /// Create a generator with custom configuration.
+    ///
+    /// # Panics
+    /// Panics if `max_depth` or `max_repetitions` is zero.
     pub fn with_config(grammar: &'g Grammar, rng: R, config: GeneratorConfig) -> Self {
+        assert!(config.max_depth > 0, "max_depth must be positive");
+        assert!(config.max_repetitions > 0, "max_repetitions must be positive");
+
         let rules = grammar
             .expressions
             .iter()
