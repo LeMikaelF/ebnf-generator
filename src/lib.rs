@@ -126,6 +126,51 @@ pub enum GeneratorError {
     InvalidRegex(String),
 }
 
+/// Temperature parameter for invalid string generation.
+///
+/// Controls the frequency and severity of faults during invalid generation:
+/// - `0.0`: Produces valid output (no faults)
+/// - `0.1`: Subtle faults (~2-5% of decision points affected)
+/// - `0.5`: Moderate faults (~10-25% affected)
+/// - `1.0`: Maximum chaos (all nodes can fault)
+///
+/// Values are automatically clamped to the valid range `0.0..=1.0`.
+///
+/// # Examples
+/// ```rust
+/// use ebnf_generator::Temperature;
+///
+/// let low = Temperature::new(0.1);   // subtle faults
+/// let high = Temperature::new(0.9);  // aggressive faults
+/// let clamped = Temperature::new(2.0); // clamped to 1.0
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Temperature(f64);
+
+impl Temperature {
+    /// Create a new Temperature value, clamping to the valid range `0.0..=1.0`.
+    pub fn new(value: f64) -> Self {
+        Self(value.clamp(0.0, 1.0))
+    }
+
+    /// Get the underlying f64 value.
+    pub fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl Default for Temperature {
+    fn default() -> Self {
+        Self(0.5)
+    }
+}
+
+impl From<f64> for Temperature {
+    fn from(value: f64) -> Self {
+        Self::new(value)
+    }
+}
+
 /// A deterministic string generator from EBNF grammars.
 pub struct Generator<'g, R: SimpleRng> {
     grammar: &'g Grammar,
@@ -471,21 +516,21 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     ///
     /// # Examples
     /// ```rust
-    /// use ebnf_generator::Generator;
+    /// use ebnf_generator::{Generator, Temperature};
     ///
     /// # fn main() {
     /// let grammar = ebnf::get_grammar(r#"test = "hello" ;"#).unwrap();
     /// let mut generator = Generator::with_seed(&grammar, 42);
     ///
     /// // Low temperature: mostly valid with occasional faults
-    /// let mild = generator.generate_invalid(0.1).unwrap();
+    /// let mild = generator.generate_invalid(Temperature::new(0.1)).unwrap();
     ///
     /// // High temperature: more likely to produce invalid output
-    /// let chaotic = generator.generate_invalid(0.9).unwrap();
+    /// let chaotic = generator.generate_invalid(Temperature::new(0.9)).unwrap();
     /// # }
     /// ```
-    pub fn generate_invalid(&mut self, temperature: f64) -> Result<String, GeneratorError> {
-        let temperature = temperature.clamp(0.0, 1.0);
+    pub fn generate_invalid(&mut self, temperature: Temperature) -> Result<String, GeneratorError> {
+        let temp = temperature.value();
         let first_rule = self
             .grammar
             .expressions
@@ -494,7 +539,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
 
         let max_attempts = 10;
         for _ in 0..max_attempts {
-            match self.generate_invalid_rule_impl(&first_rule.lhs, temperature) {
+            match self.generate_invalid_rule_impl(&first_rule.lhs, temp) {
                 Ok(result) => return Ok(result),
                 Err(GeneratorError::MaxDepthExceeded) => continue,
                 Err(e) => return Err(e),
@@ -505,9 +550,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     }
 
     /// Generate an invalid string from a specific rule with controlled chaos.
-    pub fn generate_invalid_rule(&mut self, rule_name: &str, temperature: f64) -> Result<String, GeneratorError> {
-        let temperature = temperature.clamp(0.0, 1.0);
-        self.generate_invalid_rule_impl(rule_name, temperature)
+    pub fn generate_invalid_rule(&mut self, rule_name: &str, temperature: Temperature) -> Result<String, GeneratorError> {
+        self.generate_invalid_rule_impl(rule_name, temperature.value())
     }
 
     fn generate_invalid_rule_impl(&mut self, rule_name: &str, temperature: f64) -> Result<String, GeneratorError> {
@@ -1515,6 +1559,49 @@ mod tests {
     }
     use super::*;
 
+    mod temperature_tests {
+        use super::*;
+
+        #[test]
+        fn temperature_clamps_below_zero() {
+            let t = Temperature::new(-0.5);
+            assert_eq!(t.value(), 0.0);
+        }
+
+        #[test]
+        fn temperature_clamps_above_one() {
+            let t = Temperature::new(1.5);
+            assert_eq!(t.value(), 1.0);
+        }
+
+        #[test]
+        fn temperature_preserves_valid_values() {
+            let t = Temperature::new(0.5);
+            assert_eq!(t.value(), 0.5);
+
+            let t = Temperature::new(0.0);
+            assert_eq!(t.value(), 0.0);
+
+            let t = Temperature::new(1.0);
+            assert_eq!(t.value(), 1.0);
+        }
+
+        #[test]
+        fn temperature_default() {
+            let t = Temperature::default();
+            assert_eq!(t.value(), 0.5);
+        }
+
+        #[test]
+        fn temperature_from_f64() {
+            let t: Temperature = 0.3.into();
+            assert_eq!(t.value(), 0.3);
+
+            let t: Temperature = (-1.0).into();
+            assert_eq!(t.value(), 0.0);
+        }
+    }
+
     const ARITHMETIC_GRAMMAR: &str = r#"
 expression = term , { ( "+" | "-" ) , term } ;
 term = factor , { ( "*" | "/" ) , factor } ;
@@ -1763,7 +1850,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         fn invalid_from_unknown_rule_error() {
             let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
             let mut generator = Generator::with_seed(&grammar, 42);
-            let result = generator.generate_invalid_rule("nonexistent", 0.5);
+            let result = generator.generate_invalid_rule("nonexistent", Temperature::new(0.5));
             assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
         }
 
@@ -2095,7 +2182,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         // temp=0.0 should produce valid output
         for seed in 0..100 {
             let mut generator = Generator::with_seed(&grammar, seed);
-            let result = generator.generate_invalid(0.0).unwrap();
+            let result = generator.generate_invalid(Temperature::new(0.0)).unwrap();
             assert!(
                 arithmetic::is_valid(&result).is_ok(),
                 "temp=0.0 should produce valid output, but got '{}' (seed {})",
@@ -2119,7 +2206,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         let mut invalid_count = 0;
         for seed in 0..100 {
             let mut generator = Generator::with_seed(&grammar, seed);
-            let result = generator.generate_invalid(1.0).unwrap();
+            let result = generator.generate_invalid(Temperature::new(1.0)).unwrap();
             if is_invalid(&result) {
                 invalid_count += 1;
             }
@@ -2143,8 +2230,8 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let mut gen_low = Generator::with_seed(&grammar, seed);
             let mut gen_high = Generator::with_seed(&grammar, seed + 10000);
 
-            let result_low = gen_low.generate_invalid(0.1).unwrap();
-            let result_high = gen_high.generate_invalid(0.9).unwrap();
+            let result_low = gen_low.generate_invalid(Temperature::new(0.1)).unwrap();
+            let result_high = gen_high.generate_invalid(Temperature::new(0.9)).unwrap();
 
             if is_invalid(&result_low) {
                 invalid_low += 1;
@@ -2172,8 +2259,8 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let mut gen2 = Generator::with_seed(&grammar, seed);
 
             for temp in [0.1, 0.5, 1.0] {
-                let r1 = gen1.generate_invalid(temp).unwrap();
-                let r2 = gen2.generate_invalid(temp).unwrap();
+                let r1 = gen1.generate_invalid(Temperature::new(temp)).unwrap();
+                let r2 = gen2.generate_invalid(Temperature::new(temp)).unwrap();
                 assert_eq!(
                     r1, r2,
                     "Same seed ({}) and temp ({}) should produce identical output",
@@ -2189,16 +2276,16 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         let mut generator = Generator::with_seed(&grammar, 42);
 
         // Should be able to generate from specific rules
-        let _result = generator.generate_invalid_rule("expression", 0.5).unwrap();
-        let _result = generator.generate_invalid_rule("number", 0.5).unwrap();
-        let _result = generator.generate_invalid_rule("digit", 0.5).unwrap();
+        let _result = generator.generate_invalid_rule("expression", Temperature::new(0.5)).unwrap();
+        let _result = generator.generate_invalid_rule("number", Temperature::new(0.5)).unwrap();
+        let _result = generator.generate_invalid_rule("digit", Temperature::new(0.5)).unwrap();
     }
 
     #[test]
     fn unknown_rule_returns_error() {
         let grammar = get_grammar();
         let mut generator = Generator::with_seed(&grammar, 42);
-        let result = generator.generate_invalid_rule("nonexistent", 0.5);
+        let result = generator.generate_invalid_rule("nonexistent", Temperature::new(0.5));
         assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
     }
 
@@ -2210,7 +2297,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         let mut saw_mutation = false;
         for seed in 0..100 {
             let mut generator = Generator::with_seed(&grammar, seed);
-            let result = generator.generate_invalid(0.8).unwrap();
+            let result = generator.generate_invalid(Temperature::new(0.8)).unwrap();
             if result != "hello" {
                 saw_mutation = true;
                 break;
@@ -2230,7 +2317,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
         for seed in 0..200 {
             let mut generator = Generator::with_seed(&grammar, seed);
-            let result = generator.generate_invalid(0.9).unwrap();
+            let result = generator.generate_invalid(Temperature::new(0.9)).unwrap();
 
             if result.is_empty() || !result.chars().all(|c| c == 'x') {
                 saw_empty = true;
@@ -2261,7 +2348,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
         for seed in 0..200 {
             let mut generator = Generator::with_seed(&grammar, seed);
-            let result = generator.generate_invalid(0.8).unwrap();
+            let result = generator.generate_invalid(Temperature::new(0.8)).unwrap();
 
             // Skip: missing one element
             if result == "ab" || result == "ac" || result == "bc" {
@@ -2297,7 +2384,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
         for seed in 0..200 {
             let mut generator = Generator::with_seed(&grammar, seed);
-            let result = generator.generate_invalid(0.8).unwrap();
+            let result = generator.generate_invalid(Temperature::new(0.8)).unwrap();
 
             // Garbage: not a, b, or c
             if !["a", "b", "c"].contains(&result.as_str()) {
@@ -2330,7 +2417,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         let mut saw_unicode = false;
         for seed in 0..200 {
             let mut generator = Generator::with_seed(&grammar, seed);
-            let result = generator.generate_invalid(0.9).unwrap();
+            let result = generator.generate_invalid(Temperature::new(0.9)).unwrap();
 
             // Check for non-ASCII characters (unicode faults)
             if result.chars().any(|c| !c.is_ascii()) {
@@ -2348,16 +2435,16 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
         // Negative temperature should be clamped to 0
         let mut gen1 = Generator::with_seed(&grammar, 42);
-        let result1 = gen1.generate_invalid(-0.5).unwrap();
+        let result1 = gen1.generate_invalid(Temperature::new(-0.5)).unwrap();
         let mut gen2 = Generator::with_seed(&grammar, 42);
-        let result2 = gen2.generate_invalid(0.0).unwrap();
+        let result2 = gen2.generate_invalid(Temperature::new(0.0)).unwrap();
         assert_eq!(result1, result2, "Negative temp should clamp to 0");
 
         // Temperature > 1 should be clamped to 1
         let mut gen3 = Generator::with_seed(&grammar, 42);
-        let result3 = gen3.generate_invalid(1.5).unwrap();
+        let result3 = gen3.generate_invalid(Temperature::new(1.5)).unwrap();
         let mut gen4 = Generator::with_seed(&grammar, 42);
-        let result4 = gen4.generate_invalid(1.0).unwrap();
+        let result4 = gen4.generate_invalid(Temperature::new(1.0)).unwrap();
         assert_eq!(result3, result4, "Temp > 1 should clamp to 1");
     }
 
@@ -2373,7 +2460,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let mut gen_invalid = Generator::with_seed(&grammar, seed);
 
             let valid = gen_valid.generate().unwrap();
-            let invalid = gen_invalid.generate_invalid(0.5).unwrap();
+            let invalid = gen_invalid.generate_invalid(Temperature::new(0.5)).unwrap();
 
             if valid != invalid {
                 differ_count += 1;
@@ -2463,7 +2550,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
         for seed in 0..200 {
             let mut generator = Generator::with_seed(&grammar, seed);
-            let result = generator.generate_invalid(0.9).unwrap();
+            let result = generator.generate_invalid(Temperature::new(0.9)).unwrap();
 
             // Group faults add opening or closing parens
             if result.contains('(') {

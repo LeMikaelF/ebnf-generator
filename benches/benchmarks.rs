@@ -1,5 +1,5 @@
 use divan::{black_box, Bencher};
-use ebnf_generator::{ChaChaRng, Generator, GeneratorConfig};
+use ebnf_generator::{ChaChaRng, Generator, GeneratorConfig, Temperature};
 
 fn main() {
     divan::main();
@@ -203,7 +203,7 @@ mod invalid_generation {
         let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
         bencher
             .with_inputs(|| Generator::with_seed(&grammar, 42))
-            .bench_values(|mut g| black_box(g.generate_invalid(0.1).unwrap()));
+            .bench_values(|mut g| black_box(g.generate_invalid(Temperature::new(0.1)).unwrap()));
     }
 
     #[divan::bench]
@@ -211,7 +211,7 @@ mod invalid_generation {
         let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
         bencher
             .with_inputs(|| Generator::with_seed(&grammar, 42))
-            .bench_values(|mut g| black_box(g.generate_invalid(0.5).unwrap()));
+            .bench_values(|mut g| black_box(g.generate_invalid(Temperature::new(0.5)).unwrap()));
     }
 
     #[divan::bench]
@@ -219,7 +219,7 @@ mod invalid_generation {
         let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
         bencher
             .with_inputs(|| Generator::with_seed(&grammar, 42))
-            .bench_values(|mut g| black_box(g.generate_invalid(0.9).unwrap()));
+            .bench_values(|mut g| black_box(g.generate_invalid(Temperature::new(0.9)).unwrap()));
     }
 
     #[divan::bench]
@@ -227,6 +227,6 @@ mod invalid_generation {
         let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
         bencher
             .with_inputs(|| Generator::with_seed(&grammar, 42))
-            .bench_values(|mut g| black_box(g.generate_invalid_rule("expression", 0.5).unwrap()));
+            .bench_values(|mut g| black_box(g.generate_invalid_rule("expression", Temperature::new(0.5)).unwrap()));
     }
 }
