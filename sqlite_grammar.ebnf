@@ -1,257 +1,429 @@
-(* ============================================================================= *)
-(* SQLite SQL Grammar in EBNF - Version 6                                        *)
-(* Ultra-simplified, single statement only                                       *)
-(* ============================================================================= *)
+(* SQLite SQL Grammar in EBNF - Constrained Version *)
+(* Extracted from src/parse.y *)
+(* Identifiers and strings are constrained to predefined values *)
 
-input = cmd , ";" ;
+(* Constrained Identifiers and String Literals *)
+(* Using 20 predefined values: a, b, c, x, y, z, t1, t2, t3, col1, col2, col3, foo, bar, baz, main, temp, idx1, val, key *)
 
-sp = " " ;
+identifier ::= "a" | "b" | "c" | "x" | "y" | "z" | "t1" | "t2" | "t3" | "col1" | "col2" | "col3" | "foo" | "bar" | "baz" | "main" | "temp" | "idx1" | "val" | "key" ;
+string_literal ::= "'a'" | "'b'" | "'c'" | "'x'" | "'y'" | "'z'" | "'t1'" | "'t2'" | "'t3'" | "'col1'" | "'col2'" | "'col3'" | "'foo'" | "'bar'" | "'baz'" | "'main'" | "'temp'" | "'idx1'" | "'val'" | "'key'" ;
 
-(* ============================================================================= *)
-(* TERMINALS                                                                     *)
-(* ============================================================================= *)
+(* Token Classes *)
+id ::= identifier | INDEXED ;
+ids ::= identifier | string_literal ;
+idj ::= identifier | INDEXED | JOIN_KW ;
+number ::= INTEGER | FLOAT ;
 
-ident = "_t1" | "_t2" | "_t3" | "_t4" | "_t5"
-      | "_c1" | "_c2" | "_c3" | "_c4" | "_c5"
-      | "_x1" | "_x2" | "_x3" | "_x4" | "_x5"
-      | "_v1" | "_v2" | "_v3" | "_v4" | "_v5" ;
+(* Operator Precedence (lowest to highest) *)
+(* %left OR *)
+(* %left AND *)
+(* %right NOT *)
+(* %left IS MATCH LIKE_KW BETWEEN IN ISNULL NOTNULL NE EQ *)
+(* %left GT LE LT GE *)
+(* %right ESCAPE *)
+(* %left BITAND BITOR LSHIFT RSHIFT *)
+(* %left PLUS MINUS *)
+(* %left STAR SLASH REM *)
+(* %left CONCAT PTR *)
+(* %left COLLATE *)
+(* %right BITNOT *)
+(* %nonassoc ON *)
 
-num = "0" | "1" | "2" | "3" | "42" | "100" | "999" ;
+(* Fallback Tokens *)
+(* Tokens that can fallback to ID: ABORT, ACTION, AFTER, ANALYZE, ASC, ATTACH, BEFORE, BEGIN, BY, CASCADE... *)
 
-str = "''" | "'a'" | "'test'" ;
+(* Grammar Rules *)
 
-val = num | str | "NULL" | "TRUE" | "FALSE" | "CURRENT_TIME" | "CURRENT_DATE" | ident ;
 
-typename = "INTEGER" | "TEXT" | "REAL" | "BLOB" ;
+(* Input *)
+input ::= cmdlist ;
 
-(* ============================================================================= *)
-(* EXPRESSIONS - Ultra flat                                                      *)
-(* ============================================================================= *)
+(* Commands *)
+cmdlist ::= cmdlist ecmd ;
+cmdlist ::= ecmd ;
+ecmd ::= SEMI ;
+ecmd ::= cmdx SEMI ;
+ecmd ::= explain cmdx SEMI ;
+explain ::= EXPLAIN ;
+explain ::= EXPLAIN QUERY PLAN ;
+cmdx ::= cmd ;
+cmd ::= BEGIN transtype trans_opt ;
+trans_opt ::= TRANSACTION ;
+trans_opt ::= TRANSACTION nm ;
+transtype ::= DEFERRED ;
+transtype ::= IMMEDIATE ;
+transtype ::= EXCLUSIVE ;
+cmd ::= COMMIT | END trans_opt ;
+cmd ::= ROLLBACK trans_opt ;
+savepoint_opt ::= SAVEPOINT ;
+cmd ::= SAVEPOINT nm ;
+cmd ::= RELEASE savepoint_opt nm ;
+cmd ::= ROLLBACK trans_opt TO savepoint_opt nm ;
+cmd ::= create_table create_table_args ;
 
-(* Atomic term - no functions, no qualified columns to keep it simple *)
-atom = val | ( "(" , val , ")" ) ;
+(* CREATE TABLE *)
+create_table ::= createkw temp TABLE ifnotexists nm dbnm ;
+createkw ::= CREATE ;
+ifnotexists ::= IF NOT EXISTS ;
+temp ::= TEMP ;
+create_table_args ::= LP columnlist conslist_opt RP table_option_set ;
+create_table_args ::= AS select ;
+table_option_set ::= table_option ;
+table_option_set ::= table_option_set COMMA table_option ;
+table_option ::= WITHOUT nm ;
+table_option ::= nm ;
+columnlist ::= columnlist COMMA columnname carglist ;
+columnlist ::= columnname carglist ;
+columnname ::= nm typetoken ;
+nm ::= idj ;
+nm ::= string_literal ;
+typetoken ::= typename ;
+typetoken ::= typename LP signed RP ;
+typetoken ::= typename LP signed COMMA signed RP ;
+typename ::= ids ;
+typename ::= typename ids ;
+signed ::= plus_num ;
+signed ::= minus_num ;
+// something ::= .... scanpt phrase scanpt ;
+carglist ::= carglist ccons ;
+ccons ::= CONSTRAINT nm ;
+ccons ::= DEFAULT scantok term ;
+ccons ::= DEFAULT LP expr RP ;
+ccons ::= DEFAULT PLUS scantok term ;
+ccons ::= DEFAULT MINUS scantok term ;
+ccons ::= DEFAULT scantok id ;
+ccons ::= NULL onconf ;
+ccons ::= NOT NULL onconf ;
+ccons ::= PRIMARY KEY sortorder onconf autoinc ;
+ccons ::= UNIQUE onconf ;
+ccons ::= CHECK LP expr RP ;
+ccons ::= REFERENCES nm eidlist_opt refargs ;
+ccons ::= defer_subclause ;
+ccons ::= COLLATE ids ;
+ccons ::= GENERATED ALWAYS AS generated ;
+ccons ::= AS generated ;
+generated ::= LP expr RP ;
+generated ::= LP expr RP identifier ;
+autoinc ::= AUTOINCR ;
+refargs ::= refargs refarg ;
+refarg ::= MATCH nm ;
+refarg ::= ON INSERT refact ;
+refarg ::= ON DELETE refact ;
+refarg ::= ON UPDATE refact ;
+refact ::= SET NULL ;
+refact ::= SET DEFAULT ;
+refact ::= CASCADE ;
+refact ::= RESTRICT ;
+refact ::= NO ACTION ;
+defer_subclause ::= NOT DEFERRABLE init_deferred_pred_opt ;
+defer_subclause ::= DEFERRABLE init_deferred_pred_opt ;
+init_deferred_pred_opt ::= INITIALLY DEFERRED ;
+init_deferred_pred_opt ::= INITIALLY IMMEDIATE ;
+conslist_opt ::= COMMA conslist ;
+conslist ::= conslist tconscomma tcons ;
+conslist ::= tcons ;
+tconscomma ::= COMMA ;
+tcons ::= CONSTRAINT nm ;
+tcons ::= PRIMARY KEY LP sortlist autoinc RP onconf ;
+tcons ::= UNIQUE LP sortlist RP onconf ;
+tcons ::= CHECK LP expr RP onconf ;
+tcons ::= FOREIGN KEY LP eidlist RP REFERENCES nm eidlist_opt refargs defer_subclause_opt ;
+defer_subclause_opt ::= defer_subclause ;
+onconf ::= ON CONFLICT resolvetype ;
+orconf ::= OR resolvetype ;
+resolvetype ::= raisetype ;
+resolvetype ::= IGNORE ;
+resolvetype ::= REPLACE ;
 
-(* Unary - single optional prefix *)
-uatom = atom | ( "-" , atom ) | ( "+" , atom ) | ( "~" , atom ) ;
+(* Commands *)
+cmd ::= DROP TABLE ifexists fullname ;
+ifexists ::= IF EXISTS ;
+cmd ::= createkw temp VIEW ifnotexists nm dbnm eidlist_opt AS select ;
+cmd ::= DROP VIEW ifexists fullname ;
+cmd ::= select ;
 
-(* Binary math - max 2 operands *)
-mathexpr = uatom
-         | ( uatom , sp , "*" , sp , uatom )
-         | ( uatom , sp , "/" , sp , uatom )
-         | ( uatom , sp , "+" , sp , uatom )
-         | ( uatom , sp , "-" , sp , uatom )
-         | ( uatom , sp , "||" , sp , uatom ) ;
+(* SELECT Statement *)
+select ::= WITH wqlist selectnowith ;
+select ::= WITH RECURSIVE wqlist selectnowith ;
+select ::= selectnowith ;
+selectnowith ::= oneselect ;
+selectnowith ::= selectnowith multiselect_op oneselect ;
+multiselect_op ::= UNION ;
+multiselect_op ::= UNION ALL ;
+multiselect_op ::= EXCEPT | INTERSECT ;
+oneselect ::= SELECT distinct selcollist from where_opt groupby_opt having_opt orderby_opt limit_opt ;
+oneselect ::= SELECT distinct selcollist from where_opt groupby_opt having_opt window_clause orderby_opt limit_opt ;
+oneselect ::= values ;
+values ::= VALUES LP nexprlist RP ;
+oneselect ::= mvalues ;
+mvalues ::= values COMMA LP nexprlist RP ;
+mvalues ::= mvalues COMMA LP nexprlist RP ;
+distinct ::= DISTINCT ;
+distinct ::= ALL ;
+sclp ::= selcollist COMMA ;
+selcollist ::= sclp scanpt expr scanpt as ;
+selcollist ::= sclp scanpt STAR ;
+selcollist ::= sclp scanpt nm DOT STAR ;
+as ::= AS nm ;
+as ::= ids ;
+from ::= FROM seltablist ;
+stl_prefix ::= seltablist joinop ;
+seltablist ::= stl_prefix nm dbnm as on_using ;
+seltablist ::= stl_prefix nm dbnm as indexed_by on_using ;
+seltablist ::= stl_prefix nm dbnm LP exprlist RP as on_using ;
+seltablist ::= stl_prefix LP select RP as on_using ;
+seltablist ::= stl_prefix LP seltablist RP as on_using ;
+dbnm ::= DOT nm ;
+fullname ::= nm ;
+fullname ::= nm DOT nm ;
+xfullname ::= nm ;
+xfullname ::= nm DOT nm ;
+xfullname ::= nm AS nm ;
+xfullname ::= nm DOT nm AS nm ;
+joinop ::= COMMA | JOIN ;
+joinop ::= JOIN_KW JOIN ;
+joinop ::= JOIN_KW nm JOIN ;
+joinop ::= JOIN_KW nm nm JOIN ;
+on_using ::= ON expr ;
+on_using ::= USING LP idlist RP ;
+on_using ::= . [OR] // Note that this block abuses the Token type just a little. If there is // no "INDEXED BY" clause, the returned token is empty (z==0 && n==0). If // there is an INDEXED BY clause, then the token is populated as per normal, // with z pointing to the token data and n containing the number of bytes // in the token ;
+indexed_opt ::= indexed_by ;
+indexed_by ::= INDEXED BY nm ;
+indexed_by ::= NOT INDEXED ;
+orderby_opt ::= ORDER BY sortlist ;
+sortlist ::= sortlist COMMA expr sortorder nulls ;
+sortlist ::= expr sortorder nulls ;
+sortorder ::= ASC ;
+sortorder ::= DESC ;
+nulls ::= NULLS FIRST ;
+nulls ::= NULLS LAST ;
+groupby_opt ::= GROUP BY nexprlist ;
+having_opt ::= HAVING expr ;
+limit_opt ::= LIMIT expr ;
+limit_opt ::= LIMIT expr OFFSET expr ;
+limit_opt ::= LIMIT expr COMMA expr ;
 
-(* Comparison *)
-cmpexpr = mathexpr
-        | ( mathexpr , sp , "=" , sp , mathexpr )
-        | ( mathexpr , sp , "!=" , sp , mathexpr )
-        | ( mathexpr , sp , "<" , sp , mathexpr )
-        | ( mathexpr , sp , ">" , sp , mathexpr )
-        | ( mathexpr , sp , "<=" , sp , mathexpr )
-        | ( mathexpr , sp , ">=" , sp , mathexpr )
-        | ( mathexpr , sp , "IS" , sp , "NULL" )
-        | ( mathexpr , sp , "IS" , sp , "NOT" , sp , "NULL" )
-        | ( mathexpr , sp , "LIKE" , sp , mathexpr )
-        | ( mathexpr , sp , "IN" , sp , "(" , val , ")" )
-        | ( mathexpr , sp , "IN" , sp , "(" , val , "," , sp , val , ")" ) ;
+(* Commands *)
+cmd ::= with DELETE FROM xfullname indexed_opt where_opt_ret orderby_opt limit_opt ;
+cmd ::= with DELETE FROM xfullname indexed_opt where_opt_ret ;
+where_opt ::= WHERE expr ;
+where_opt_ret ::= WHERE expr ;
+where_opt_ret ::= RETURNING selcollist ;
+where_opt_ret ::= WHERE expr RETURNING selcollist ;
+cmd ::= with UPDATE orconf xfullname indexed_opt SET setlist from where_opt_ret orderby_opt limit_opt ;
+cmd ::= with UPDATE orconf xfullname indexed_opt SET setlist from where_opt_ret ;
 
-(* Boolean *)
-boolexpr = cmpexpr
-         | ( "NOT" , sp , cmpexpr )
-         | ( cmpexpr , sp , "AND" , sp , cmpexpr )
-         | ( cmpexpr , sp , "OR" , sp , cmpexpr ) ;
+(* UPDATE Statement *)
+setlist ::= setlist COMMA nm EQ expr ;
+setlist ::= setlist COMMA LP idlist RP EQ expr ;
+setlist ::= nm EQ expr ;
+setlist ::= LP idlist RP EQ expr ;
 
-(* Expression entry point *)
-expr = boolexpr ;
+(* Commands *)
+cmd ::= with insert_cmd INTO xfullname idlist_opt select upsert ;
+cmd ::= with insert_cmd INTO xfullname idlist_opt DEFAULT VALUES returning ;
+upsert ::= RETURNING selcollist ;
+upsert ::= ON CONFLICT LP sortlist RP where_opt DO UPDATE SET setlist where_opt upsert ;
+upsert ::= ON CONFLICT LP sortlist RP where_opt DO NOTHING upsert ;
+upsert ::= ON CONFLICT DO NOTHING returning ;
+upsert ::= ON CONFLICT DO UPDATE SET setlist where_opt returning ;
+returning ::= RETURNING selcollist ;
 
-(* ============================================================================= *)
-(* TABLE REFERENCES                                                              *)
-(* ============================================================================= *)
+(* INSERT Statement *)
+insert_cmd ::= INSERT orconf ;
+insert_cmd ::= REPLACE ;
+idlist_opt ::= LP idlist RP ;
+idlist ::= idlist COMMA nm ;
+idlist ::= nm ;
 
-tbl = ident | ( "main" , "." , ident ) ;
+(* Expressions *)
+expr ::= term ;
+expr ::= LP expr RP ;
+expr ::= idj ;
+expr ::= nm DOT nm ;
+expr ::= nm DOT nm DOT nm ;
+term ::= NULL | FLOAT | BLOB ;
+term ::= string_literal ;
+term ::= INTEGER ;
+expr ::= VARIABLE ;
+expr ::= expr COLLATE ids ;
+expr ::= CAST LP expr AS typetoken RP ;
+expr ::= idj LP distinct exprlist RP ;
+expr ::= idj LP distinct exprlist ORDER BY sortlist RP ;
+expr ::= idj LP STAR RP ;
+expr ::= idj LP distinct exprlist RP WITHIN GROUP LP ORDER BY expr RP ;
+expr ::= idj LP distinct exprlist RP filter_over ;
+expr ::= idj LP distinct exprlist ORDER BY sortlist RP filter_over ;
+expr ::= idj LP STAR RP filter_over ;
+expr ::= idj LP distinct exprlist RP WITHIN GROUP LP ORDER BY expr RP filter_over ;
+term ::= CTIME_KW ;
+expr ::= LP nexprlist COMMA expr RP ;
+expr ::= expr AND expr ;
+expr ::= expr OR expr ;
+expr ::= expr LT | GT | GE | LE expr ;
+expr ::= expr EQ | NE expr ;
+expr ::= expr BITAND | BITOR | LSHIFT | RSHIFT expr ;
+expr ::= expr PLUS | MINUS expr ;
+expr ::= expr STAR | SLASH | REM expr ;
+expr ::= expr CONCAT expr ;
+likeop ::= LIKE_KW | MATCH ;
+likeop ::= NOT LIKE_KW | MATCH ;
+expr ::= expr likeop expr. [LIKE_KW] expr ::= expr likeop expr ESCAPE expr. [LIKE_KW] %include expr ::= expr ISNULL | NOTNULL ;
+expr ::= expr NOT NULL ;
+expr ::= expr IS expr ;
+expr ::= expr IS NOT expr ;
+expr ::= expr IS NOT DISTINCT FROM expr ;
+expr ::= expr IS DISTINCT FROM expr ;
+expr ::= NOT expr ;
+expr ::= BITNOT expr ;
+expr ::= PLUS | MINUS expr. [BITNOT] expr ::= expr PTR expr ;
+between_op ::= BETWEEN ;
+between_op ::= NOT BETWEEN ;
+expr ::= expr between_op expr AND expr. [BETWEEN] %ifndef SQLITE_OMIT_SUBQUERY %type in_op in_op ::= IN ;
+in_op ::= NOT IN ;
+expr ::= expr in_op LP exprlist RP. [IN] { if( Y==0 ){ /* Expressions of the form ** ** expr1 IN () ** expr1 NOT IN () ** ** simplify to constants 0 (false) and 1 (true), respectively ;
+expr ::= LP select RP ;
+expr ::= expr in_op LP select RP. [IN] expr ::= expr in_op nm dbnm paren_exprlist. [IN] expr ::= EXISTS LP select RP ;
+expr ::= CASE case_operand case_exprlist case_else END ;
+case_exprlist ::= case_exprlist WHEN expr THEN expr ;
+case_exprlist ::= WHEN expr THEN expr ;
+case_else ::= ELSE expr ;
+case_operand ::= expr ;
+exprlist ::= nexprlist ;
+nexprlist ::= nexprlist COMMA expr ;
+nexprlist ::= expr ;
+paren_exprlist ::= LP exprlist RP ;
 
-tblref = tbl | ( tbl , sp , ident ) | ( tbl , sp , "AS" , sp , ident ) ;
+(* Commands *)
+cmd ::= createkw uniqueflag INDEX ifnotexists nm dbnm ON nm LP sortlist RP where_opt ;
+uniqueflag ::= UNIQUE ;
+eidlist_opt ::= LP eidlist RP ;
+eidlist ::= eidlist COMMA nm collate sortorder ;
+eidlist ::= nm collate sortorder ;
+collate ::= COLLATE ids ;
+cmd ::= DROP INDEX ifexists fullname ;
+cmd ::= VACUUM vinto ;
+cmd ::= VACUUM nm vinto ;
+vinto ::= INTO expr ;
+cmd ::= PRAGMA nm dbnm ;
+cmd ::= PRAGMA nm dbnm EQ nmnum ;
+cmd ::= PRAGMA nm dbnm LP nmnum RP ;
+cmd ::= PRAGMA nm dbnm EQ minus_num ;
+cmd ::= PRAGMA nm dbnm LP minus_num RP ;
+nmnum ::= plus_num ;
+nmnum ::= nm ;
+nmnum ::= ON ;
+nmnum ::= DELETE ;
+nmnum ::= DEFAULT ;
+plus_num ::= PLUS number ;
+plus_num ::= number ;
+minus_num ::= MINUS number ;
+cmd ::= createkw trigger_decl BEGIN trigger_cmd_list END ;
+trigger_decl ::= temp TRIGGER ifnotexists nm dbnm trigger_time trigger_event ON fullname foreach_clause when_clause ;
+trigger_time ::= BEFORE | AFTER ;
+trigger_time ::= INSTEAD OF ;
+trigger_event ::= DELETE | INSERT ;
+trigger_event ::= UPDATE ;
+trigger_event ::= UPDATE OF idlist ;
+foreach_clause ::= FOR EACH ROW ;
+when_clause ::= WHEN expr ;
+trigger_cmd_list ::= trigger_cmd_list trigger_cmd SEMI ;
+trigger_cmd_list ::= trigger_cmd SEMI ;
+tridxby ::= INDEXED BY nm ;
+tridxby ::= NOT INDEXED ;
 
-(* ============================================================================= *)
-(* COMMANDS                                                                      *)
-(* ============================================================================= *)
+(* Triggers *)
+trigger_cmd ::= UPDATE orconf xfullname tridxby SET setlist from where_opt scanpt ;
+trigger_cmd ::= scanpt insert_cmd INTO xfullname idlist_opt select upsert scanpt ;
+trigger_cmd ::= DELETE FROM xfullname tridxby where_opt scanpt ;
+trigger_cmd ::= scanpt select scanpt ;
 
-cmd = selectcmd | insertcmd | updatecmd | deletecmd
-    | createtbl | droptbl | createidx | dropidx | createview | dropview
-    | begincmd | commitcmd | rollbackcmd | analyzecmd | pragmacmd | altercmd ;
+(* Expressions *)
+expr ::= RAISE LP IGNORE RP ;
+expr ::= RAISE LP raisetype COMMA expr RP ;
+raisetype ::= ROLLBACK ;
+raisetype ::= ABORT ;
+raisetype ::= FAIL ;
 
-(* ============================================================================= *)
-(* SELECT - Completely explicit, no composition                                  *)
-(* ============================================================================= *)
+(* Commands *)
+cmd ::= DROP TRIGGER ifexists fullname ;
+cmd ::= ATTACH database_kw_opt expr AS expr key_opt ;
+cmd ::= DETACH database_kw_opt expr ;
+key_opt ::= KEY expr ;
+database_kw_opt ::= DATABASE ;
+cmd ::= REINDEX ;
+cmd ::= REINDEX nm dbnm ;
+cmd ::= ANALYZE ;
+cmd ::= ANALYZE nm dbnm ;
+cmd ::= ALTER TABLE fullname RENAME TO nm ;
+cmd ::= alter_add carglist ;
+alter_add ::= ALTER TABLE fullname ADD kwcolumn_opt nm typetoken ;
+cmd ::= ALTER TABLE fullname DROP kwcolumn_opt nm ;
+cmd ::= ALTER TABLE fullname RENAME kwcolumn_opt nm TO nm ;
+cmd ::= ALTER TABLE fullname DROP CONSTRAINT nm ;
+cmd ::= ALTER TABLE fullname ALTER kwcolumn_opt nm DROP NOT NULL ;
+cmd ::= ALTER TABLE fullname ALTER kwcolumn_opt nm SET NOT NULL onconf ;
+cmd ::= ALTER TABLE fullname ADD CONSTRAINT nm CHECK LP expr RP onconf ;
+cmd ::= ALTER TABLE fullname ADD CHECK LP expr RP onconf ;
+kwcolumn_opt ::= COLUMNKW ;
+cmd ::= create_vtab ;
+cmd ::= create_vtab LP vtabarglist RP ;
 
-selectcmd = ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "ORDER" , sp , "BY" , sp , ident )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "ORDER" , sp , "BY" , sp , ident , sp , "ASC" )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "ORDER" , sp , "BY" , sp , ident , sp , "DESC" )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "LIMIT" , sp , num )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr , sp , "ORDER" , sp , "BY" , sp , ident )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr , sp , "LIMIT" , sp , num )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "GROUP" , sp , "BY" , sp , ident )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr , sp , "GROUP" , sp , "BY" , sp , ident )
-          | ( "SELECT" , sp , "DISTINCT" , sp , selcols , sp , "FROM" , sp , fromlist )
-          | ( "SELECT" , sp , "DISTINCT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr )
-          | ( "SELECT" , sp , val )
-          | ( "SELECT" , sp , val , sp , "AS" , sp , ident )
-          | ( "SELECT" , sp , val , "," , sp , val )
-          | ( "VALUES" , sp , "(" , val , ")" )
-          | ( "VALUES" , sp , "(" , val , "," , sp , val , ")" )
-          | ( selectsub , sp , "UNION" , sp , selectsub )
-          | ( selectsub , sp , "UNION" , sp , "ALL" , sp , selectsub )
-          | ( selectsub , sp , "INTERSECT" , sp , selectsub )
-          | ( selectsub , sp , "EXCEPT" , sp , selectsub ) ;
+(* Virtual Tables *)
+create_vtab ::= createkw VIRTUAL TABLE ifnotexists nm dbnm USING nm ;
+vtabarglist ::= vtabarg ;
+vtabarglist ::= vtabarglist COMMA vtabarg ;
+vtabarg ::= vtabarg vtabargtoken ;
+vtabargtoken ::= ANY ;
+vtabargtoken ::= lp anylist RP ;
+lp ::= LP ;
+anylist ::= anylist LP anylist RP ;
+anylist ::= anylist ANY ;
 
-(* Simple SELECT for unions - no trailing clauses *)
-selectsub = ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist )
-          | ( "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr ) ;
+(* Common Table Expressions *)
+with ::= WITH wqlist ;
+with ::= WITH RECURSIVE wqlist ;
+wqas ::= AS ;
+wqas ::= AS MATERIALIZED ;
+wqas ::= AS NOT MATERIALIZED ;
+wqitem ::= withnm eidlist_opt wqas LP select RP ;
+withnm ::= nm ;
+wqlist ::= wqitem ;
+wqlist ::= wqlist COMMA wqitem ;
+windowdefn_list ::= windowdefn ;
+windowdefn_list ::= windowdefn_list COMMA windowdefn ;
+windowdefn ::= nm AS LP window RP ;
 
-selcols = "*"
-        | ident
-        | ( ident , "," , sp , ident )
-        | ( ident , "," , sp , ident , "," , sp , ident )
-        | ( ident , sp , "AS" , sp , ident )
-        | ( ident , "." , "*" ) ;
+(* Window Functions *)
+window ::= PARTITION BY nexprlist orderby_opt frame_opt ;
+window ::= nm PARTITION BY nexprlist orderby_opt frame_opt ;
+window ::= ORDER BY sortlist frame_opt ;
+window ::= nm ORDER BY sortlist frame_opt ;
+window ::= frame_opt ;
+window ::= nm frame_opt ;
+frame_opt ::= range_or_rows frame_bound_s frame_exclude_opt ;
+frame_opt ::= range_or_rows BETWEEN frame_bound_s AND frame_bound_e frame_exclude_opt ;
+range_or_rows ::= RANGE | ROWS | GROUPS ;
+frame_bound_s ::= frame_bound ;
+frame_bound_s ::= UNBOUNDED PRECEDING ;
+frame_bound_e ::= frame_bound ;
+frame_bound_e ::= UNBOUNDED FOLLOWING ;
+frame_bound ::= expr PRECEDING | FOLLOWING ;
+frame_bound ::= CURRENT ROW ;
+frame_exclude_opt ::= EXCLUDE frame_exclude ;
+frame_exclude ::= NO OTHERS ;
+frame_exclude ::= CURRENT ROW ;
+frame_exclude ::= GROUP | TIES ;
+window_clause ::= WINDOW windowdefn_list ;
+filter_over ::= filter_clause over_clause ;
+filter_over ::= over_clause ;
+filter_over ::= filter_clause ;
+over_clause ::= OVER LP window RP ;
+over_clause ::= OVER nm ;
+filter_clause ::= FILTER LP WHERE expr RP ;
 
-fromlist = tblref
-         | ( tblref , "," , sp , tblref )
-         | ( tblref , sp , "JOIN" , sp , tblref )
-         | ( tblref , sp , "JOIN" , sp , tblref , sp , "ON" , sp , expr )
-         | ( tblref , sp , "LEFT" , sp , "JOIN" , sp , tblref , sp , "ON" , sp , expr )
-         | ( tblref , sp , "CROSS" , sp , "JOIN" , sp , tblref ) ;
+(* Expressions *)
+term ::= QNUMBER ;
 
-(* ============================================================================= *)
-(* INSERT                                                                        *)
-(* ============================================================================= *)
-
-insertcmd = ( "INSERT" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , ")" )
-          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , "," , sp , val , ")" )
-          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , "," , sp , val , "," , sp , val , ")" )
-          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "(" , ident , ")" , sp , "VALUES" , sp , "(" , val , ")" )
-          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "(" , ident , "," , sp , ident , ")" , sp , "VALUES" , sp , "(" , val , "," , sp , val , ")" )
-          | ( "INSERT" , sp , "INTO" , sp , tbl , sp , "DEFAULT" , sp , "VALUES" )
-          | ( "INSERT" , sp , "OR" , sp , "REPLACE" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , ")" )
-          | ( "INSERT" , sp , "OR" , sp , "IGNORE" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , ")" )
-          | ( "REPLACE" , sp , "INTO" , sp , tbl , sp , "VALUES" , sp , "(" , val , ")" ) ;
-
-(* ============================================================================= *)
-(* UPDATE                                                                        *)
-(* ============================================================================= *)
-
-updatecmd = ( "UPDATE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr )
-          | ( "UPDATE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr , sp , "WHERE" , sp , expr )
-          | ( "UPDATE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr , "," , sp , ident , sp , "=" , sp , expr )
-          | ( "UPDATE" , sp , "OR" , sp , "REPLACE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr )
-          | ( "UPDATE" , sp , "OR" , sp , "IGNORE" , sp , tbl , sp , "SET" , sp , ident , sp , "=" , sp , expr ) ;
-
-(* ============================================================================= *)
-(* DELETE                                                                        *)
-(* ============================================================================= *)
-
-deletecmd = ( "DELETE" , sp , "FROM" , sp , tbl )
-          | ( "DELETE" , sp , "FROM" , sp , tbl , sp , "WHERE" , sp , expr ) ;
-
-(* ============================================================================= *)
-(* CREATE TABLE                                                                  *)
-(* ============================================================================= *)
-
-createtbl = ( "CREATE" , sp , "TABLE" , sp , ident , sp , "(" , sp , coldef , sp , ")" )
-          | ( "CREATE" , sp , "TABLE" , sp , ident , sp , "(" , sp , coldef , "," , sp , coldef , sp , ")" )
-          | ( "CREATE" , sp , "TABLE" , sp , ident , sp , "(" , sp , coldef , "," , sp , coldef , "," , sp , coldef , sp , ")" )
-          | ( "CREATE" , sp , "TABLE" , sp , "IF" , sp , "NOT" , sp , "EXISTS" , sp , ident , sp , "(" , sp , coldef , sp , ")" )
-          | ( "CREATE" , sp , "TABLE" , sp , "IF" , sp , "NOT" , sp , "EXISTS" , sp , ident , sp , "(" , sp , coldef , "," , sp , coldef , sp , ")" )
-          | ( "CREATE" , sp , "TABLE" , sp , ident , sp , "(" , sp , coldef , sp , ")" , sp , "STRICT" ) ;
-
-coldef = ident
-       | ( ident , sp , typename )
-       | ( ident , sp , typename , sp , "PRIMARY" , sp , "KEY" )
-       | ( ident , sp , typename , sp , "NOT" , sp , "NULL" )
-       | ( ident , sp , typename , sp , "UNIQUE" )
-       | ( ident , sp , typename , sp , "DEFAULT" , sp , num )
-       | ( ident , sp , typename , sp , "DEFAULT" , sp , str )
-       | ( ident , sp , typename , sp , "DEFAULT" , sp , "NULL" ) ;
-
-(* ============================================================================= *)
-(* DROP TABLE                                                                    *)
-(* ============================================================================= *)
-
-droptbl = ( "DROP" , sp , "TABLE" , sp , ident )
-        | ( "DROP" , sp , "TABLE" , sp , "IF" , sp , "EXISTS" , sp , ident ) ;
-
-(* ============================================================================= *)
-(* CREATE INDEX                                                                  *)
-(* ============================================================================= *)
-
-createidx = ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , ")" )
-          | ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , "," , sp , ident , ")" )
-          | ( "CREATE" , sp , "INDEX" , sp , "IF" , sp , "NOT" , sp , "EXISTS" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , ")" )
-          | ( "CREATE" , sp , "UNIQUE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , ")" )
-          | ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , sp , "ASC" , ")" )
-          | ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , sp , "DESC" , ")" )
-          | ( "CREATE" , sp , "INDEX" , sp , ident , sp , "ON" , sp , ident , sp , "(" , ident , ")" , sp , "WHERE" , sp , expr ) ;
-
-(* ============================================================================= *)
-(* DROP INDEX                                                                    *)
-(* ============================================================================= *)
-
-dropidx = ( "DROP" , sp , "INDEX" , sp , ident )
-        | ( "DROP" , sp , "INDEX" , sp , "IF" , sp , "EXISTS" , sp , ident ) ;
-
-(* ============================================================================= *)
-(* CREATE VIEW                                                                   *)
-(* ============================================================================= *)
-
-createview = ( "CREATE" , sp , "VIEW" , sp , ident , sp , "AS" , sp , "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist )
-           | ( "CREATE" , sp , "VIEW" , sp , ident , sp , "AS" , sp , "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist , sp , "WHERE" , sp , expr )
-           | ( "CREATE" , sp , "VIEW" , sp , "IF" , sp , "NOT" , sp , "EXISTS" , sp , ident , sp , "AS" , sp , "SELECT" , sp , selcols , sp , "FROM" , sp , fromlist ) ;
-
-(* ============================================================================= *)
-(* DROP VIEW                                                                     *)
-(* ============================================================================= *)
-
-dropview = ( "DROP" , sp , "VIEW" , sp , ident )
-         | ( "DROP" , sp , "VIEW" , sp , "IF" , sp , "EXISTS" , sp , ident ) ;
-
-(* ============================================================================= *)
-(* TRANSACTION                                                                   *)
-(* ============================================================================= *)
-
-begincmd = "BEGIN"
-         | ( "BEGIN" , sp , "TRANSACTION" )
-         | ( "BEGIN" , sp , "DEFERRED" )
-         | ( "BEGIN" , sp , "IMMEDIATE" )
-         | ( "BEGIN" , sp , "EXCLUSIVE" ) ;
-
-commitcmd = "COMMIT"
-          | ( "COMMIT" , sp , "TRANSACTION" )
-          | "END"
-          | ( "END" , sp , "TRANSACTION" ) ;
-
-rollbackcmd = "ROLLBACK"
-            | ( "ROLLBACK" , sp , "TRANSACTION" )
-            | ( "ROLLBACK" , sp , "TO" , sp , ident )
-            | ( "ROLLBACK" , sp , "TO" , sp , "SAVEPOINT" , sp , ident ) ;
-
-(* ============================================================================= *)
-(* UTILITY                                                                       *)
-(* ============================================================================= *)
-
-analyzecmd = "ANALYZE"
-           | ( "ANALYZE" , sp , ident ) ;
-
-pragmacmd = ( "PRAGMA" , sp , ident )
-          | ( "PRAGMA" , sp , ident , sp , "=" , sp , num )
-          | ( "PRAGMA" , sp , ident , "(" , num , ")" ) ;
-
-(* ============================================================================= *)
-(* ALTER TABLE                                                                   *)
-(* ============================================================================= *)
-
-altercmd = ( "ALTER" , sp , "TABLE" , sp , ident , sp , "RENAME" , sp , "TO" , sp , ident )
-         | ( "ALTER" , sp , "TABLE" , sp , ident , sp , "ADD" , sp , "COLUMN" , sp , coldef )
-         | ( "ALTER" , sp , "TABLE" , sp , ident , sp , "DROP" , sp , "COLUMN" , sp , ident ) ;
+(* Terminal Tokens *)
+(* A, ABORT, ACTION, AFTER, AGG_COLUMN, AGG_FUNCTION, ANALYZE, AND, ASC, ASTERISK, ATTACH, BEFORE, BEGIN, BETWEEN, BY, CASCADE, CAST, COLUMN, COMMENT, CONFLICT, DATABASE, DEFERRED, DESC, DETACH, EACH, END, EQ, ERROR, ESCAPE, EXCLUSIVE, EXPLAIN, FAIL, FALSE, FUNCTION, GE, GT, IF_NULL_ROW, ILLEGAL, IN, IS, ISNOT, ISNULL, LE, LIKE_KW, LT, MATCH, NE, NOT, NOTNULL, OR, REGISTER, SELECT, SELECT_COLUMN, SPACE, SPAN, TRUE, TRUEFALSE, TRUTH, UMINUS, UPLUS, VDBE, VECTOR *)
