@@ -1666,6 +1666,67 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let result = generator.generate();
             assert!(matches!(result, Err(GeneratorError::MaxDepthExceeded)));
         }
+
+        #[test]
+        fn invalid_regex_error() {
+            // Invalid regex pattern (unclosed character class)
+            let grammar = ebnf::get_grammar(r#"test = #'[' ;"#).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+            let result = generator.generate();
+            assert!(matches!(result, Err(GeneratorError::InvalidRegex(_))));
+        }
+
+        #[test]
+        fn empty_grammar_error() {
+            // Empty grammar (no rules)
+            let grammar = Grammar { expressions: vec![] };
+            let mut generator = Generator::with_seed(&grammar, 42);
+            let result = generator.generate();
+            assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
+        }
+
+        #[test]
+        fn max_depth_config_edge() {
+            // Test depth=1 works for simple non-recursive grammar
+            let grammar = ebnf::get_grammar(r#"test = "hello" ;"#).unwrap();
+            let config = GeneratorConfig {
+                max_depth: 1,
+                max_repetitions: 1,
+            };
+            let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
+            let result = generator.generate();
+            assert_eq!(result.unwrap(), "hello");
+        }
+
+        #[test]
+        #[should_panic(expected = "max_depth must be positive")]
+        fn with_config_panics_on_zero_max_depth() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let config = GeneratorConfig {
+                max_depth: 0,
+                max_repetitions: 5,
+            };
+            Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
+        }
+
+        #[test]
+        #[should_panic(expected = "max_repetitions must be positive")]
+        fn with_config_panics_on_zero_max_repetitions() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let config = GeneratorConfig {
+                max_depth: 500,
+                max_repetitions: 0,
+            };
+            Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
+        }
+
+        #[test]
+        fn invalid_from_unknown_rule_error() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+            let result = generator.generate_invalid_from_rule("nonexistent", 0.5);
+            assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
+        }
     }
 
     mod node_tests {
@@ -1834,6 +1895,17 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         fn mixed_comments() {
             let input = "(* block *)\nrule = \"a\" ; // line comment\n";
             assert_eq!(strip_comments(input), "\nrule = \"a\" ; \n");
+        }
+
+        #[test]
+        fn unclosed_comment_handling() {
+            // Unclosed comment consumes everything from start to end
+            let input = "rule = \"a\" ; (* unclosed comment";
+            assert_eq!(strip_comments(input), "rule = \"a\" ; ");
+
+            // Comment at start consumes everything
+            let input2 = "(* never closed";
+            assert_eq!(strip_comments(input2), "");
         }
     }
 
