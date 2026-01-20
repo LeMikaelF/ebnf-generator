@@ -1,3 +1,25 @@
+//! # ebnf-generator
+//!
+//! A deterministic string generator from EBNF grammars.
+//!
+//! ## Features
+//! - Deterministic generation with seeded RNG
+//! - Invalid string generation for parser fuzzing
+//! - Comment stripping for EBNF preprocessing
+//!
+//! ## Example
+//! ```rust
+//! use ebnf_generator::Generator;
+//!
+//! # fn main() {
+//! let grammar_src = r#"greeting = "Hello" , " " , name ; name = "World" ;"#;
+//! let grammar = ebnf::get_grammar(grammar_src).unwrap();
+//! let mut generator = Generator::with_seed(&grammar, 42);
+//! let output = generator.generate().unwrap();
+//! assert_eq!(output, "Hello World");
+//! # }
+//! ```
+
 use std::collections::{BTreeMap, HashMap};
 
 use ebnf::{Expression, Grammar, Node, RegexExtKind, SymbolKind};
