@@ -291,6 +291,740 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         buf.push_str(&adapter.sample::<String, _>(regex));
         Ok(())
     }
+
+    // ==================== Invalid String Generation ====================
+
+    /// Generate an invalid string from the first rule with controlled chaos.
+    ///
+    /// `temperature` controls the frequency and severity of faults:
+    /// - `0.0`: Produces valid output (no faults)
+    /// - `0.1`: Subtle faults (~2-5% of decision points affected)
+    /// - `0.5`: Moderate faults (~10-25% affected)
+    /// - `1.0`: Maximum chaos (all nodes can fault)
+    pub fn generate_invalid(&mut self, temperature: f64) -> Result<String, GeneratorError> {
+        let temperature = temperature.clamp(0.0, 1.0);
+        let first_rule = self
+            .grammar
+            .expressions
+            .first()
+            .ok_or_else(|| GeneratorError::UnknownRule("no rules in grammar".to_string()))?;
+
+        let max_attempts = 10;
+        for _ in 0..max_attempts {
+            match self.generate_invalid_rule(&first_rule.lhs, temperature) {
+                Ok(result) => return Ok(result),
+                Err(GeneratorError::MaxDepthExceeded) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+
+        Err(GeneratorError::MaxDepthExceeded)
+    }
+
+    /// Generate an invalid string from a specific rule with controlled chaos.
+    pub fn generate_invalid_from_rule(&mut self, rule_name: &str, temperature: f64) -> Result<String, GeneratorError> {
+        let temperature = temperature.clamp(0.0, 1.0);
+        self.generate_invalid_rule(rule_name, temperature)
+    }
+
+    fn generate_invalid_rule(&mut self, rule_name: &str, temperature: f64) -> Result<String, GeneratorError> {
+        let expr = self
+            .rules
+            .get(rule_name)
+            .ok_or_else(|| GeneratorError::UnknownRule(rule_name.to_string()))?;
+        let mut buf = String::with_capacity(256);
+        self.generate_invalid_node_into(&expr.rhs, 0, temperature, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// Check if a fault should be injected at this decision point.
+    /// Fault probability is reduced at higher depths to prevent stack overflow.
+    #[inline]
+    fn should_inject_fault(&mut self, temperature: f64, base_prob: f64, depth: usize) -> bool {
+        if temperature == 0.0 || depth > 25 {
+            return false;
+        }
+        // Reduce fault injection probability starting at depth 10
+        let depth_factor = if depth > 10 {
+            ((25 - depth) as f64) / 15.0
+        } else {
+            1.0
+        };
+        if depth_factor <= 0.0 {
+            return false;
+        }
+        // Use normalized probability comparison to avoid overflow
+        let roll = self.rng.get_random() as f64 / u64::MAX as f64;
+        roll < temperature * base_prob * depth_factor
+    }
+
+    /// Get a severity value (0.0 to temperature) for fault intensity.
+    #[inline]
+    fn fault_severity(&mut self, temperature: f64) -> f64 {
+        let roll = self.rng.get_random() as f64 / u64::MAX as f64;
+        roll * temperature
+    }
+
+    /// Mutate a string with various character-level faults.
+    fn mutate_string(&mut self, s: &str, severity: f64) -> String {
+        if s.is_empty() {
+            return self.generate_garbage(severity);
+        }
+
+        let chars: Vec<char> = s.chars().collect();
+        let mut result: Vec<char> = Vec::with_capacity(chars.len() + 4);
+
+        // Fault type selection based on severity
+        let fault_roll = self.rng.get_random() as f64 / u64::MAX as f64;
+
+        if fault_roll < 0.3 {
+            // Deletion: remove some characters
+            let delete_count = ((chars.len() as f64 * severity).ceil() as usize).max(1).min(chars.len());
+            let start_idx = if chars.len() > delete_count {
+                (self.rng.get_random() as usize) % (chars.len() - delete_count + 1)
+            } else {
+                0
+            };
+            for (i, &c) in chars.iter().enumerate() {
+                if i < start_idx || i >= start_idx + delete_count {
+                    result.push(c);
+                }
+            }
+        } else if fault_roll < 0.6 {
+            // Insertion: add random characters
+            let insert_count = ((4.0 * severity).ceil() as usize).max(1);
+            let insert_pos = (self.rng.get_random() as usize) % (chars.len() + 1);
+            for (i, &c) in chars.iter().enumerate() {
+                if i == insert_pos {
+                    for _ in 0..insert_count {
+                        result.push(self.random_printable_char());
+                    }
+                }
+                result.push(c);
+            }
+            if insert_pos == chars.len() {
+                for _ in 0..insert_count {
+                    result.push(self.random_printable_char());
+                }
+            }
+        } else {
+            // Mutation: change some characters
+            let mutate_count = ((chars.len() as f64 * severity).ceil() as usize).max(1);
+            let mut mutated = 0;
+            for &c in &chars {
+                if mutated < mutate_count && self.rng.get_random() % 3 == 0 {
+                    result.push(self.similar_char(c));
+                    mutated += 1;
+                } else {
+                    result.push(c);
+                }
+            }
+            // Ensure at least one mutation
+            if mutated == 0 && !result.is_empty() {
+                let idx = (self.rng.get_random() as usize) % result.len();
+                result[idx] = self.similar_char(result[idx]);
+            }
+        }
+
+        result.into_iter().collect()
+    }
+
+    /// Generate garbage characters into a buffer.
+    #[inline]
+    fn generate_garbage_into(&mut self, severity: f64, buf: &mut String) {
+        let len = ((10.0 * severity).ceil() as usize).max(1);
+        for _ in 0..len {
+            buf.push(self.random_printable_char());
+        }
+    }
+
+    /// Generate garbage characters.
+    fn generate_garbage(&mut self, severity: f64) -> String {
+        let mut result = String::new();
+        self.generate_garbage_into(severity, &mut result);
+        result
+    }
+
+    /// Get a random printable ASCII character.
+    #[inline]
+    fn random_printable_char(&mut self) -> char {
+        const PRINTABLE: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!@#$%^&*()-_=+[]{}|;:',.<>?/~`";
+        PRINTABLE[(self.rng.get_random() as usize) % PRINTABLE.len()] as char
+    }
+
+    /// Get a similar character (for typo-like mutations).
+    fn similar_char(&mut self, c: char) -> char {
+        // Common typo substitutions
+        let similar = match c {
+            'a' => ['s', 'q', 'z', 'A'],
+            'b' => ['v', 'n', 'g', 'B'],
+            'c' => ['x', 'v', 'd', 'C'],
+            'd' => ['s', 'f', 'e', 'D'],
+            'e' => ['w', 'r', 'd', 'E'],
+            'f' => ['d', 'g', 'r', 'F'],
+            'g' => ['f', 'h', 't', 'G'],
+            'h' => ['g', 'j', 'y', 'H'],
+            'i' => ['u', 'o', 'k', 'I'],
+            'j' => ['h', 'k', 'u', 'J'],
+            'k' => ['j', 'l', 'i', 'K'],
+            'l' => ['k', ';', 'o', 'L'],
+            'm' => ['n', ',', 'j', 'M'],
+            'n' => ['b', 'm', 'h', 'N'],
+            'o' => ['i', 'p', 'l', 'O'],
+            'p' => ['o', '[', ';', 'P'],
+            'q' => ['w', 'a', '1', 'Q'],
+            'r' => ['e', 't', 'f', 'R'],
+            's' => ['a', 'd', 'w', 'S'],
+            't' => ['r', 'y', 'g', 'T'],
+            'u' => ['y', 'i', 'j', 'U'],
+            'v' => ['c', 'b', 'f', 'V'],
+            'w' => ['q', 'e', 's', 'W'],
+            'x' => ['z', 'c', 's', 'X'],
+            'y' => ['t', 'u', 'h', 'Y'],
+            'z' => ['a', 'x', 's', 'Z'],
+            '0' => ['9', '1', 'o', 'O'],
+            '1' => ['2', '0', 'l', 'I'],
+            '2' => ['1', '3', 'w', '@'],
+            '3' => ['2', '4', 'e', '#'],
+            '4' => ['3', '5', 'r', '$'],
+            '5' => ['4', '6', 't', '%'],
+            '6' => ['5', '7', 'y', '^'],
+            '7' => ['6', '8', 'u', '&'],
+            '8' => ['7', '9', 'i', '*'],
+            '9' => ['8', '0', 'o', '('],
+            '+' => ['-', '=', '*', '1'],
+            '-' => ['+', '_', '=', '0'],
+            '*' => ['/', '+', '8', 'x'],
+            '/' => ['*', '\\', '?', '.'],
+            '(' => [')', '[', '{', '9'],
+            ')' => ['(', ']', '}', '0'],
+            _ => return self.random_printable_char(),
+        };
+        similar[(self.rng.get_random() as usize) % similar.len()]
+    }
+
+    /// Inject unicode faults into a string.
+    fn inject_unicode_fault(&mut self, s: &str, severity: f64) -> String {
+        let chars: Vec<char> = s.chars().collect();
+        let mut result = String::with_capacity(s.len() + 8);
+
+        let fault_type = (self.rng.get_random() as usize) % 3;
+
+        match fault_type {
+            0 => {
+                // Zero-width character injection
+                let zwchars = ['\u{200B}', '\u{200C}', '\u{200D}', '\u{FEFF}', '\u{00AD}'];
+                let inject_count = ((chars.len() as f64 * severity).ceil() as usize).max(1);
+                let mut injected = 0;
+                for &c in &chars {
+                    result.push(c);
+                    if injected < inject_count && self.rng.get_random() % 3 == 0 {
+                        let zwc = zwchars[(self.rng.get_random() as usize) % zwchars.len()];
+                        result.push(zwc);
+                        injected += 1;
+                    }
+                }
+            }
+            1 => {
+                // Homoglyph substitution (Cyrillic look-alikes)
+                for &c in &chars {
+                    let homoglyph = match c {
+                        'a' => '\u{0430}', // Cyrillic а
+                        'c' => '\u{0441}', // Cyrillic с
+                        'e' => '\u{0435}', // Cyrillic е
+                        'o' => '\u{043E}', // Cyrillic о
+                        'p' => '\u{0440}', // Cyrillic р
+                        'x' => '\u{0445}', // Cyrillic х
+                        'y' => '\u{0443}', // Cyrillic у
+                        'A' => '\u{0410}', // Cyrillic А
+                        'B' => '\u{0412}', // Cyrillic В
+                        'C' => '\u{0421}', // Cyrillic С
+                        'E' => '\u{0415}', // Cyrillic Е
+                        'H' => '\u{041D}', // Cyrillic Н
+                        'K' => '\u{041A}', // Cyrillic К
+                        'M' => '\u{041C}', // Cyrillic М
+                        'O' => '\u{041E}', // Cyrillic О
+                        'P' => '\u{0420}', // Cyrillic Р
+                        'T' => '\u{0422}', // Cyrillic Т
+                        'X' => '\u{0425}', // Cyrillic Х
+                        _ => c,
+                    };
+                    if homoglyph != c && (self.rng.get_random() as f64 / u64::MAX as f64) < severity {
+                        result.push(homoglyph);
+                    } else {
+                        result.push(c);
+                    }
+                }
+            }
+            _ => {
+                // Unusual whitespace injection
+                let ws_chars = ['\t', '\u{00A0}', '\u{2003}', '\u{2009}'];
+                let inject_count = ((chars.len() as f64 * severity / 2.0).ceil() as usize).max(1);
+                let mut injected = 0;
+                for &c in &chars {
+                    result.push(c);
+                    if injected < inject_count && self.rng.get_random() % 4 == 0 {
+                        let ws = ws_chars[(self.rng.get_random() as usize) % ws_chars.len()];
+                        result.push(ws);
+                        injected += 1;
+                    }
+                }
+            }
+        }
+
+        result
+    }
+
+    /// Generate invalid content from a node with fault injection.
+    fn generate_invalid_node_into(
+        &mut self,
+        node: &Node,
+        depth: usize,
+        temperature: f64,
+        buf: &mut String,
+    ) -> Result<(), GeneratorError> {
+        if depth > self.config.max_depth {
+            return Err(GeneratorError::MaxDepthExceeded);
+        }
+
+        // After depth 30, fall back to valid generation to prevent stack overflow
+        // from compounding faults in recursive grammars
+        if depth > 30 {
+            return self.generate_node_into(node, depth, buf);
+        }
+
+        match node {
+            Node::String(s) => {
+                // Base probability: 0.15 for literals
+                if self.should_inject_fault(temperature, 0.15, depth) {
+                    let severity = self.fault_severity(temperature);
+                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    match fault_type {
+                        0..=3 => {
+                            // Mutation (40%)
+                            buf.push_str(&self.mutate_string(s, severity));
+                        }
+                        4..=5 => {
+                            // Unicode fault (20%)
+                            buf.push_str(&self.inject_unicode_fault(s, severity));
+                        }
+                        6..=7 => {
+                            // Intra-literal whitespace (20%)
+                            let chars: Vec<char> = s.chars().collect();
+                            for (i, &c) in chars.iter().enumerate() {
+                                buf.push(c);
+                                if i < chars.len() - 1 && self.rng.get_random() % 3 == 0 {
+                                    buf.push(' ');
+                                }
+                            }
+                        }
+                        8 => {
+                            // Empty string (10%)
+                            // Don't push anything
+                        }
+                        _ => {
+                            // Garbage replacement (10%)
+                            self.generate_garbage_into(severity, buf);
+                        }
+                    }
+                } else {
+                    buf.push_str(s);
+                }
+                Ok(())
+            }
+
+            Node::Terminal(name) => {
+                // Base probability: 0.05 for terminals (chaotic, keep low)
+                // Only inject at shallow depth to avoid stack overflow from wrong rule substitution
+                if self.should_inject_fault(temperature, 0.05, depth) && temperature > 0.5 && depth < 20 {
+                    let severity = self.fault_severity(temperature);
+                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    match fault_type {
+                        0..=2 => {
+                            // Wrong rule substitution (30% of faults, high temp only, shallow depth)
+                            // Use valid generation to avoid infinite recursion
+                            let rule_count = self.rules.len();
+                            if rule_count > 1 {
+                                // Select a random rule that isn't the current one
+                                let skip_count = (self.rng.get_random() as usize) % (rule_count - 1);
+                                let other = self.rules.keys()
+                                    .filter(|&&r| r != name.as_str())
+                                    .nth(skip_count);
+                                if let Some(&other_name) = other {
+                                    let expr = self.rules.get(other_name).unwrap();
+                                    // Use valid generation for substituted rule to prevent recursion issues
+                                    return self.generate_node_into(&expr.rhs, depth + 1, buf);
+                                }
+                            }
+                            // Fallback: generate normally
+                            let expr = self.rules.get(name.as_str())
+                                .ok_or_else(|| GeneratorError::UnknownRule(name.clone()))?;
+                            self.generate_invalid_node_into(&expr.rhs, depth + 1, temperature, buf)
+                        }
+                        3..=5 => {
+                            // Empty (30% of faults)
+                            Ok(())
+                        }
+                        _ => {
+                            // Garbage (40% of faults)
+                            self.generate_garbage_into(severity, buf);
+                            Ok(())
+                        }
+                    }
+                } else {
+                    let expr = self.rules.get(name.as_str())
+                        .ok_or_else(|| GeneratorError::UnknownRule(name.clone()))?;
+                    self.generate_invalid_node_into(&expr.rhs, depth + 1, temperature, buf)
+                }
+            }
+
+            Node::Multiple(nodes) => {
+                // Base probability: 0.20 for concatenation sequences
+                if self.should_inject_fault(temperature, 0.20, depth) && nodes.len() > 1 {
+                    let severity = self.fault_severity(temperature);
+                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    match fault_type {
+                        0..=3 => {
+                            // Skip element (40%)
+                            let skip_idx = (self.rng.get_random() as usize) % nodes.len();
+                            for (i, n) in nodes.iter().enumerate() {
+                                if i != skip_idx {
+                                    self.generate_invalid_node_into(n, depth + 1, temperature, buf)?;
+                                }
+                            }
+                        }
+                        4..=5 => {
+                            // Duplicate element (20%)
+                            let dup_idx = (self.rng.get_random() as usize) % nodes.len();
+                            for (i, n) in nodes.iter().enumerate() {
+                                self.generate_invalid_node_into(n, depth + 1, temperature, buf)?;
+                                if i == dup_idx {
+                                    self.generate_invalid_node_into(n, depth + 1, temperature, buf)?;
+                                }
+                            }
+                        }
+                        6..=7 => {
+                            // Swap adjacent (20%)
+                            let mut order: Vec<usize> = (0..nodes.len()).collect();
+                            if nodes.len() >= 2 {
+                                let swap_idx = (self.rng.get_random() as usize) % (nodes.len() - 1);
+                                order.swap(swap_idx, swap_idx + 1);
+                            }
+                            for &i in &order {
+                                self.generate_invalid_node_into(&nodes[i], depth + 1, temperature, buf)?;
+                            }
+                        }
+                        _ => {
+                            // Early termination (20%)
+                            let stop_at = ((nodes.len() as f64 * (1.0 - severity)).ceil() as usize).max(1);
+                            for n in nodes.iter().take(stop_at) {
+                                self.generate_invalid_node_into(n, depth + 1, temperature, buf)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                } else {
+                    for n in nodes {
+                        self.generate_invalid_node_into(n, depth + 1, temperature, buf)?;
+                    }
+                    Ok(())
+                }
+            }
+
+            Node::Symbol(left, op, right) => match op {
+                SymbolKind::Concatenation => {
+                    // Base probability: 0.20 for concatenation
+                    if self.should_inject_fault(temperature, 0.20, depth) {
+                        let fault_type = (self.rng.get_random() as usize) % 10;
+                        match fault_type {
+                            0..=3 => {
+                                // Skip one side (40%)
+                                if self.rng.get_random() % 2 == 0 {
+                                    self.generate_invalid_node_into(left, depth + 1, temperature, buf)
+                                } else {
+                                    self.generate_invalid_node_into(right, depth + 1, temperature, buf)
+                                }
+                            }
+                            4..=5 => {
+                                // Swap order (20%)
+                                self.generate_invalid_node_into(right, depth + 1, temperature, buf)?;
+                                self.generate_invalid_node_into(left, depth + 1, temperature, buf)
+                            }
+                            6..=7 => {
+                                // Duplicate one side (20%)
+                                self.generate_invalid_node_into(left, depth + 1, temperature, buf)?;
+                                self.generate_invalid_node_into(left, depth + 1, temperature, buf)?;
+                                self.generate_invalid_node_into(right, depth + 1, temperature, buf)
+                            }
+                            _ => {
+                                // Normal with children faulting (20%)
+                                self.generate_invalid_node_into(left, depth + 1, temperature, buf)?;
+                                self.generate_invalid_node_into(right, depth + 1, temperature, buf)
+                            }
+                        }
+                    } else {
+                        self.generate_invalid_node_into(left, depth + 1, temperature, buf)?;
+                        self.generate_invalid_node_into(right, depth + 1, temperature, buf)
+                    }
+                }
+                SymbolKind::Alternation => {
+                    // Base probability: 0.10 for alternation (often too destructive)
+                    if self.should_inject_fault(temperature, 0.10, depth) {
+                        let severity = self.fault_severity(temperature);
+                        let fault_type = (self.rng.get_random() as usize) % 10;
+                        match fault_type {
+                            0..=4 => {
+                                // Invalid branch (garbage) (50%)
+                                self.generate_garbage_into(severity, buf);
+                                Ok(())
+                            }
+                            5..=7 => {
+                                // Mixed branches (concatenate outputs from multiple branches) (30%)
+                                let count = count_alternatives(node);
+                                let idx1 = (self.rng.get_random() as usize) % count;
+                                let idx2 = (self.rng.get_random() as usize) % count;
+                                let chosen1 = select_alternative(node, idx1);
+                                let chosen2 = select_alternative(node, idx2);
+                                self.generate_invalid_node_into(chosen1, depth + 1, temperature, buf)?;
+                                self.generate_invalid_node_into(chosen2, depth + 1, temperature, buf)
+                            }
+                            _ => {
+                                // Normal selection with child faulting (20%)
+                                let count = count_alternatives(node);
+                                let idx = (self.rng.get_random() as usize) % count;
+                                let chosen = select_alternative(node, idx);
+                                self.generate_invalid_node_into(chosen, depth + 1, temperature, buf)
+                            }
+                        }
+                    } else {
+                        let count = count_alternatives(node);
+                        let idx = (self.rng.get_random() as usize) % count;
+                        let chosen = select_alternative(node, idx);
+                        self.generate_invalid_node_into(chosen, depth + 1, temperature, buf)
+                    }
+                }
+            },
+
+            Node::Group(inner) => {
+                // Base probability: 0.15 for groups
+                if self.should_inject_fault(temperature, 0.15, depth) {
+                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    match fault_type {
+                        0..=3 => {
+                            // Incomplete recursion simulation (missing close) - add opening marker (40%)
+                            buf.push('(');
+                            self.generate_invalid_node_into(inner, depth + 1, temperature, buf)
+                        }
+                        4..=5 => {
+                            // Extra closing (20%)
+                            self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                            buf.push(')');
+                            Ok(())
+                        }
+                        _ => {
+                            // Normal with child faulting (40%)
+                            self.generate_invalid_node_into(inner, depth + 1, temperature, buf)
+                        }
+                    }
+                } else {
+                    self.generate_invalid_node_into(inner, depth + 1, temperature, buf)
+                }
+            }
+
+            Node::Optional(inner) => {
+                // Base probability: 0.10 for optional (skip is valid, so we focus on duplication)
+                if self.should_inject_fault(temperature, 0.10, depth) {
+                    // Duplicate content (make optional appear multiple times)
+                    let dup_count = 1 + (self.rng.get_random() as usize) % 3;
+                    for _ in 0..dup_count {
+                        self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                    }
+                    Ok(())
+                } else {
+                    let expansion_probability = Self::expansion_probability(depth);
+                    let threshold = (0.5 * expansion_probability * (u64::MAX as f64)) as u64;
+                    if expansion_probability > 0.0 && self.rng.get_random() < threshold {
+                        self.generate_invalid_node_into(inner, depth + 1, temperature, buf)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+
+            Node::Repeat(inner) => {
+                // Base probability: 0.25 for repetition (valuable for finding parser bugs)
+                if self.should_inject_fault(temperature, 0.25, depth) {
+                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    match fault_type {
+                        0..=4 => {
+                            // Overcount: generate 2x max_repetitions (50%)
+                            let count = self.config.max_repetitions + 2;
+                            for _ in 0..count {
+                                self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                            }
+                            Ok(())
+                        }
+                        _ => {
+                            // Normal behavior with child faulting (50%)
+                            let expansion_probability = Self::expansion_probability(depth);
+                            let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
+                            let count = (self.rng.get_random() as usize) % (effective_max + 1);
+                            for _ in 0..count {
+                                self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                            }
+                            Ok(())
+                        }
+                    }
+                } else {
+                    let expansion_probability = Self::expansion_probability(depth);
+                    if expansion_probability == 0.0 {
+                        return Ok(());
+                    }
+                    let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
+                    let count = (self.rng.get_random() as usize) % (effective_max + 1);
+                    for _ in 0..count {
+                        self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                    }
+                    Ok(())
+                }
+            }
+
+            Node::RegexExt(inner, kind) => {
+                // Base probability: 0.25 for regex extensions
+                if self.should_inject_fault(temperature, 0.25, depth) {
+                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    match fault_type {
+                        0..=2 => {
+                            // Undercount (30%): for + generate 0, for others go below min
+                            match kind {
+                                RegexExtKind::Repeat1 => {
+                                    // Generate 0 items for + (which requires 1+)
+                                    Ok(())
+                                }
+                                _ => {
+                                    // Normal for optional/repeat0
+                                    self.generate_invalid_node_into(inner, depth + 1, temperature, buf)
+                                }
+                            }
+                        }
+                        3..=5 => {
+                            // Overcount (30%): 2x max
+                            let count = self.config.max_repetitions + 2;
+                            for _ in 0..count {
+                                self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                            }
+                            Ok(())
+                        }
+                        6..=7 => {
+                            // Off-by-one bounds (20%)
+                            let expansion_probability = Self::expansion_probability(depth);
+                            let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
+                            let (min, max) = match kind {
+                                RegexExtKind::Repeat0 => (0, effective_max),
+                                RegexExtKind::Repeat1 => (1, effective_max.max(1)),
+                                RegexExtKind::Optional => (0, 1),
+                            };
+                            // Off by one: either min-1 (if min > 0) or max+1
+                            let count = if min > 0 && self.rng.get_random() % 2 == 0 {
+                                min - 1
+                            } else {
+                                max + 1
+                            };
+                            for _ in 0..count {
+                                self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                            }
+                            Ok(())
+                        }
+                        _ => {
+                            // Normal with child faulting (20%)
+                            let expansion_probability = Self::expansion_probability(depth);
+                            let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
+                            let (min, max) = match kind {
+                                RegexExtKind::Repeat0 => (0, effective_max),
+                                RegexExtKind::Repeat1 => (1, effective_max.max(1)),
+                                RegexExtKind::Optional => (0, if expansion_probability > 0.5 { 1 } else { 0 }),
+                            };
+                            let range = max - min + 1;
+                            let count = min + (self.rng.get_random() as usize) % range;
+                            for _ in 0..count {
+                                self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                            }
+                            Ok(())
+                        }
+                    }
+                } else {
+                    let expansion_probability = Self::expansion_probability(depth);
+                    if expansion_probability == 0.0 {
+                        return match kind {
+                            RegexExtKind::Repeat1 => self.generate_invalid_node_into(inner, depth + 1, temperature, buf),
+                            _ => Ok(()),
+                        };
+                    }
+                    let effective_max = ((self.config.max_repetitions as f64) * expansion_probability).ceil() as usize;
+                    let (min, max) = match kind {
+                        RegexExtKind::Repeat0 => (0, effective_max),
+                        RegexExtKind::Repeat1 => (1, effective_max.max(1)),
+                        RegexExtKind::Optional => (0, if expansion_probability > 0.5 { 1 } else { 0 }),
+                    };
+                    let range = max - min + 1;
+                    let count = min + (self.rng.get_random() as usize) % range;
+                    for _ in 0..count {
+                        self.generate_invalid_node_into(inner, depth + 1, temperature, buf)?;
+                    }
+                    Ok(())
+                }
+            }
+
+            Node::RegexString(pattern) => {
+                // Base probability: 0.15 for regex strings
+                if self.should_inject_fault(temperature, 0.15, depth) {
+                    let severity = self.fault_severity(temperature);
+                    // Generate valid regex output, then mutate it
+                    let mut temp_buf = String::new();
+                    self.generate_from_regex_into(pattern, &mut temp_buf)?;
+
+                    let fault_type = (self.rng.get_random() as usize) % 10;
+                    match fault_type {
+                        0..=4 => {
+                            // Mutate output (50%)
+                            buf.push_str(&self.mutate_string(&temp_buf, severity));
+                        }
+                        5..=6 => {
+                            // Truncate (20%)
+                            let truncate_at = if temp_buf.is_empty() {
+                                0
+                            } else {
+                                let chars: Vec<char> = temp_buf.chars().collect();
+                                let keep = ((chars.len() as f64 * (1.0 - severity)).ceil() as usize).max(1);
+                                chars.iter().take(keep).collect::<String>().len()
+                            };
+                            buf.push_str(&temp_buf[..truncate_at]);
+                        }
+                        7..=8 => {
+                            // Inject chars (20%)
+                            let chars: Vec<char> = temp_buf.chars().collect();
+                            let inject_pos = if chars.is_empty() { 0 } else { (self.rng.get_random() as usize) % chars.len() };
+                            for (i, c) in chars.iter().enumerate() {
+                                if i == inject_pos {
+                                    buf.push(self.random_printable_char());
+                                }
+                                buf.push(*c);
+                            }
+                        }
+                        _ => {
+                            // Unicode fault (10%)
+                            buf.push_str(&self.inject_unicode_fault(&temp_buf, severity));
+                        }
+                    }
+                    Ok(())
+                } else {
+                    self.generate_from_regex_into(pattern, buf)
+                }
+            }
+
+            Node::Unknown => Err(GeneratorError::UnknownNode),
+        }
+    }
 }
 
 /// Count alternatives in an alternation chain without allocating.
@@ -1005,5 +1739,416 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 "Result '{}' exceeds max_repetitions {}", result, max_rep
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod invalid_generation_tests {
+    use super::*;
+
+    const ARITHMETIC_GRAMMAR: &str = r#"
+expression = term , { ( "+" | "-" ) , term } ;
+term = factor , { ( "*" | "/" ) , factor } ;
+factor = [ "-" ] , atom ;
+atom = number | "(" , expression , ")" ;
+number = digit , { digit } ;
+digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+"#;
+
+    fn get_grammar() -> Grammar {
+        ebnf::get_grammar(ARITHMETIC_GRAMMAR).unwrap()
+    }
+
+    #[test]
+    fn temperature_zero_produces_valid_output() {
+        let grammar = get_grammar();
+        // temp=0.0 should produce valid output
+        for seed in 0..100 {
+            let mut generator = Generator::with_seed(&grammar, seed);
+            let result = generator.generate_invalid(0.0).unwrap();
+            assert!(
+                arithmetic::is_valid(&result).is_ok(),
+                "temp=0.0 should produce valid output, but got '{}' (seed {})",
+                result,
+                seed
+            );
+        }
+    }
+
+    /// Helper to check if a result is invalid (validator returns error or panics on unicode)
+    fn is_invalid(result: &str) -> bool {
+        std::panic::catch_unwind(|| arithmetic::is_valid(result))
+            .map(|r| r.is_err())
+            .unwrap_or(true) // Panic means invalid (e.g., unicode chars that break validator)
+    }
+
+    #[test]
+    fn high_temperature_produces_invalid_output() {
+        let grammar = get_grammar();
+        // At high temperature, most outputs should be invalid
+        let mut invalid_count = 0;
+        for seed in 0..100 {
+            let mut generator = Generator::with_seed(&grammar, seed);
+            let result = generator.generate_invalid(1.0).unwrap();
+            if is_invalid(&result) {
+                invalid_count += 1;
+            }
+        }
+        // With temp=1.0, we expect a high proportion to be invalid
+        assert!(
+            invalid_count > 50,
+            "Expected >50% invalid at temp=1.0, got {}/100",
+            invalid_count
+        );
+    }
+
+    #[test]
+    fn temperature_scaling() {
+        let grammar = get_grammar();
+        // Count invalid outputs at different temperatures
+        let mut invalid_low = 0;
+        let mut invalid_high = 0;
+
+        for seed in 0..200 {
+            let mut gen_low = Generator::with_seed(&grammar, seed);
+            let mut gen_high = Generator::with_seed(&grammar, seed + 10000);
+
+            let result_low = gen_low.generate_invalid(0.1).unwrap();
+            let result_high = gen_high.generate_invalid(0.9).unwrap();
+
+            if is_invalid(&result_low) {
+                invalid_low += 1;
+            }
+            if is_invalid(&result_high) {
+                invalid_high += 1;
+            }
+        }
+
+        // Higher temperature should produce more invalid outputs
+        assert!(
+            invalid_high > invalid_low,
+            "Higher temp should produce more invalid: low={}, high={}",
+            invalid_low,
+            invalid_high
+        );
+    }
+
+    #[test]
+    fn determinism_with_same_seed() {
+        // Use a simpler grammar to avoid extremely long outputs
+        let grammar = ebnf::get_grammar(r#"test = "a" , [ "b" ] , "c" ;"#).unwrap();
+        for seed in [42, 123, 999] {
+            let mut gen1 = Generator::with_seed(&grammar, seed);
+            let mut gen2 = Generator::with_seed(&grammar, seed);
+
+            for temp in [0.1, 0.5, 1.0] {
+                let r1 = gen1.generate_invalid(temp).unwrap();
+                let r2 = gen2.generate_invalid(temp).unwrap();
+                assert_eq!(
+                    r1, r2,
+                    "Same seed ({}) and temp ({}) should produce identical output",
+                    seed, temp
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn generate_invalid_from_rule_works() {
+        let grammar = get_grammar();
+        let mut generator = Generator::with_seed(&grammar, 42);
+
+        // Should be able to generate from specific rules
+        let _result = generator.generate_invalid_from_rule("expression", 0.5).unwrap();
+        let _result = generator.generate_invalid_from_rule("number", 0.5).unwrap();
+        let _result = generator.generate_invalid_from_rule("digit", 0.5).unwrap();
+    }
+
+    #[test]
+    fn unknown_rule_returns_error() {
+        let grammar = get_grammar();
+        let mut generator = Generator::with_seed(&grammar, 42);
+        let result = generator.generate_invalid_from_rule("nonexistent", 0.5);
+        assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
+    }
+
+    #[test]
+    fn literal_mutations_applied() {
+        // Simple grammar with just a literal
+        let grammar = ebnf::get_grammar(r#"test = "hello" ;"#).unwrap();
+
+        let mut saw_mutation = false;
+        for seed in 0..100 {
+            let mut generator = Generator::with_seed(&grammar, seed);
+            let result = generator.generate_invalid(0.8).unwrap();
+            if result != "hello" {
+                saw_mutation = true;
+                break;
+            }
+        }
+        assert!(saw_mutation, "Should see mutations in literal at high temp");
+    }
+
+    #[test]
+    fn repetition_faults_applied() {
+        // Grammar with repetition that requires at least 1
+        let grammar = ebnf::get_grammar(r#"test = "x"+ ;"#).unwrap();
+
+        // At high temp, we might see undercount (0 items) for +
+        let mut saw_empty = false;
+        let mut saw_overcount = false;
+
+        for seed in 0..200 {
+            let mut generator = Generator::with_seed(&grammar, seed);
+            let result = generator.generate_invalid(0.9).unwrap();
+
+            if result.is_empty() || !result.chars().all(|c| c == 'x') {
+                saw_empty = true;
+            }
+            // Overcount: more than max_repetitions (5 by default)
+            if result.len() > 5 && result.chars().all(|c| c == 'x') {
+                saw_overcount = true;
+            }
+        }
+
+        // Should see at least one type of repetition fault
+        assert!(
+            saw_empty || saw_overcount,
+            "Should see repetition faults (empty: {}, overcount: {})",
+            saw_empty,
+            saw_overcount
+        );
+    }
+
+    #[test]
+    fn concatenation_faults_applied() {
+        // Grammar with concatenation
+        let grammar = ebnf::get_grammar(r#"test = "a" , "b" , "c" ;"#).unwrap();
+
+        let mut saw_skip = false;
+        let mut saw_swap = false;
+        let mut saw_dup = false;
+
+        for seed in 0..200 {
+            let mut generator = Generator::with_seed(&grammar, seed);
+            let result = generator.generate_invalid(0.8).unwrap();
+
+            // Skip: missing one element
+            if result == "ab" || result == "ac" || result == "bc" {
+                saw_skip = true;
+            }
+            // Swap: wrong order
+            if result.contains("ba") || result.contains("cb") || result.contains("ca") {
+                saw_swap = true;
+            }
+            // Duplicate: repeated element
+            if result.contains("aa") || result.contains("bb") || result.contains("cc") {
+                saw_dup = true;
+            }
+        }
+
+        // Should see at least one type of concatenation fault
+        assert!(
+            saw_skip || saw_swap || saw_dup,
+            "Should see concatenation faults (skip: {}, swap: {}, dup: {})",
+            saw_skip,
+            saw_swap,
+            saw_dup
+        );
+    }
+
+    #[test]
+    fn alternation_faults_applied() {
+        // Grammar with alternation
+        let grammar = ebnf::get_grammar(r#"test = "a" | "b" | "c" ;"#).unwrap();
+
+        let mut saw_garbage = false;
+        let mut saw_mixed = false;
+
+        for seed in 0..200 {
+            let mut generator = Generator::with_seed(&grammar, seed);
+            let result = generator.generate_invalid(0.8).unwrap();
+
+            // Garbage: not a, b, or c
+            if !["a", "b", "c"].contains(&result.as_str()) {
+                if result.len() > 1 {
+                    // Mixed branches would concatenate a, b, c
+                    if result.chars().all(|c| c == 'a' || c == 'b' || c == 'c') {
+                        saw_mixed = true;
+                    } else {
+                        saw_garbage = true;
+                    }
+                } else {
+                    saw_garbage = true;
+                }
+            }
+        }
+
+        assert!(
+            saw_garbage || saw_mixed,
+            "Should see alternation faults (garbage: {}, mixed: {})",
+            saw_garbage,
+            saw_mixed
+        );
+    }
+
+    #[test]
+    fn unicode_faults_applied() {
+        // Simple grammar
+        let grammar = ebnf::get_grammar(r#"test = "hello" ;"#).unwrap();
+
+        let mut saw_unicode = false;
+        for seed in 0..200 {
+            let mut generator = Generator::with_seed(&grammar, seed);
+            let result = generator.generate_invalid(0.9).unwrap();
+
+            // Check for non-ASCII characters (unicode faults)
+            if result.chars().any(|c| !c.is_ascii()) {
+                saw_unicode = true;
+                break;
+            }
+        }
+
+        assert!(saw_unicode, "Should see unicode faults at high temp");
+    }
+
+    #[test]
+    fn temperature_clamped_to_valid_range() {
+        let grammar = get_grammar();
+
+        // Negative temperature should be clamped to 0
+        let mut gen1 = Generator::with_seed(&grammar, 42);
+        let result1 = gen1.generate_invalid(-0.5).unwrap();
+        let mut gen2 = Generator::with_seed(&grammar, 42);
+        let result2 = gen2.generate_invalid(0.0).unwrap();
+        assert_eq!(result1, result2, "Negative temp should clamp to 0");
+
+        // Temperature > 1 should be clamped to 1
+        let mut gen3 = Generator::with_seed(&grammar, 42);
+        let result3 = gen3.generate_invalid(1.5).unwrap();
+        let mut gen4 = Generator::with_seed(&grammar, 42);
+        let result4 = gen4.generate_invalid(1.0).unwrap();
+        assert_eq!(result3, result4, "Temp > 1 should clamp to 1");
+    }
+
+    #[test]
+    fn invalid_output_differs_from_valid() {
+        // Use a simpler grammar to avoid very long outputs
+        let grammar = ebnf::get_grammar(r#"test = "a" , "b" , [ "c" ] ;"#).unwrap();
+
+        // At temp > 0, outputs should sometimes differ from valid generation
+        let mut differ_count = 0;
+        for seed in 0..100 {
+            let mut gen_valid = Generator::with_seed(&grammar, seed);
+            let mut gen_invalid = Generator::with_seed(&grammar, seed);
+
+            let valid = gen_valid.generate().unwrap();
+            let invalid = gen_invalid.generate_invalid(0.5).unwrap();
+
+            if valid != invalid {
+                differ_count += 1;
+            }
+        }
+
+        assert!(
+            differ_count > 20,
+            "Expected significant difference between valid and invalid outputs, got {}/100",
+            differ_count
+        );
+    }
+
+    mod fault_helper_tests {
+        use super::*;
+
+        #[test]
+        fn mutate_string_changes_content() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+
+            let original = "hello world";
+            let mut saw_change = false;
+            for _ in 0..20 {
+                let mutated = generator.mutate_string(original, 0.5);
+                if mutated != original {
+                    saw_change = true;
+                    break;
+                }
+            }
+            assert!(saw_change, "mutate_string should change content");
+        }
+
+        #[test]
+        fn generate_garbage_returns_content() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+
+            let garbage = generator.generate_garbage(0.5);
+            assert!(!garbage.is_empty(), "generate_garbage should return non-empty");
+        }
+
+        #[test]
+        fn similar_char_returns_different_char() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+
+            let mut saw_different = false;
+            for _ in 0..20 {
+                let similar = generator.similar_char('a');
+                if similar != 'a' {
+                    saw_different = true;
+                    break;
+                }
+            }
+            assert!(saw_different, "similar_char should return different characters");
+        }
+
+        #[test]
+        fn mutate_string_empty_input() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+
+            // Empty string should return garbage
+            let result = generator.mutate_string("", 0.5);
+            assert!(!result.is_empty(), "mutate_string on empty should return garbage");
+        }
+
+        #[test]
+        fn similar_char_fallback_for_unknown() {
+            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+
+            // Characters not in the known set should return random printable
+            let result = generator.similar_char('\u{1F600}'); // emoji
+            assert!(result.is_ascii(), "similar_char fallback should return ASCII");
+        }
+    }
+
+    #[test]
+    fn group_faults_inject_parens() {
+        // Grammar with a group
+        let grammar = ebnf::get_grammar(r#"test = ( "a" | "b" ) ;"#).unwrap();
+
+        let mut saw_open_paren = false;
+        let mut saw_close_paren = false;
+
+        for seed in 0..200 {
+            let mut generator = Generator::with_seed(&grammar, seed);
+            let result = generator.generate_invalid(0.9).unwrap();
+
+            // Group faults add opening or closing parens
+            if result.contains('(') {
+                saw_open_paren = true;
+            }
+            if result.contains(')') {
+                saw_close_paren = true;
+            }
+        }
+
+        assert!(
+            saw_open_paren || saw_close_paren,
+            "Should see paren injection from group faults (open: {}, close: {})",
+            saw_open_paren,
+            saw_close_paren
+        );
     }
 }
