@@ -5,7 +5,7 @@
 //! ## Features
 //! - Deterministic generation with seeded RNG
 //! - Invalid string generation for parser fuzzing
-//! - Comment stripping for EBNF preprocessing
+//! - Comment stripping for EBNF preprocessing via [`strip_comments()`]
 //!
 //! ## Example
 //! ```rust
@@ -17,6 +17,27 @@
 //! let mut generator = Generator::with_seed(&grammar, 42);
 //! let output = generator.generate().unwrap();
 //! assert_eq!(output, "Hello World");
+//! # }
+//! ```
+//!
+//! ## Preprocessing Grammars with Comments
+//!
+//! If your grammar uses `(* ... *)` style comments, preprocess it with [`strip_comments()`]:
+//!
+//! ```rust
+//! use ebnf_generator::{strip_comments, Generator};
+//!
+//! # fn main() {
+//! let src = r#"
+//! (* A simple greeting grammar *)
+//! greeting = "Hello" ;
+//! "#;
+//!
+//! let stripped = strip_comments(src).unwrap();
+//! let grammar = ebnf::get_grammar(&stripped).unwrap();
+//! let mut generator = Generator::with_seed(&grammar, 42);
+//! let output = generator.generate().unwrap();
+//! assert_eq!(output, "Hello");
 //! # }
 //! ```
 
@@ -232,6 +253,18 @@ pub enum GeneratorError {
     InvalidRegex(String),
 }
 
+/// Errors that can occur during comment stripping.
+#[derive(Error, Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum CommentError {
+    /// An opening `(*` was found without a matching `*)`.
+    #[error("unclosed comment starting at byte position {position}")]
+    UnclosedComment {
+        /// The byte position where the unclosed comment starts.
+        position: usize,
+    },
+}
+
 /// Temperature parameter for invalid string generation.
 ///
 /// Controls the frequency and severity of faults during invalid generation:
@@ -292,6 +325,131 @@ impl From<f64> for Temperature {
     fn from(value: f64) -> Self {
         Self::new(value)
     }
+}
+
+/// Strip `(* ... *)` style comments from an EBNF grammar source.
+///
+/// This function preprocesses EBNF source by removing comments while preserving
+/// line numbers (newlines within comments are kept as whitespace). Comments
+/// inside string literals (`"..."` or `'...'`) are not treated as comments.
+///
+/// # Syntax
+/// - Comments start with `(*` and end with `*)`
+/// - Nested comments are not supported (the first `*)` closes the comment)
+/// - Escape sequences (`\"`, `\'`) inside strings are handled correctly
+///
+/// # Errors
+/// Returns [`CommentError::UnclosedComment`] if an opening `(*` has no matching `*)`.
+///
+/// # Examples
+/// ```rust
+/// use ebnf_generator::strip_comments;
+///
+/// let src = r#"
+/// (* This is a comment *)
+/// digit = "0" | "1" | "2" ;
+/// "#;
+/// let stripped = strip_comments(src).unwrap();
+/// assert!(!stripped.contains("This is a comment"));
+///
+/// // Comments inside strings are preserved
+/// let src2 = r#"comment_marker = "(* not a comment *)" ;"#;
+/// let stripped2 = strip_comments(src2).unwrap();
+/// assert!(stripped2.contains("(* not a comment *)"));
+/// ```
+pub fn strip_comments(source: &str) -> Result<String, CommentError> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Normal,
+        InDoubleQuotedString,
+        InSingleQuotedString,
+        InComment { start_pos: usize },
+    }
+
+    let mut result = String::with_capacity(source.len());
+    let mut state = State::Normal;
+    let mut chars = source.char_indices().peekable();
+
+    while let Some((pos, ch)) = chars.next() {
+        match state {
+            State::Normal => {
+                // Check for comment start: (*
+                if ch == '(' && let Some(&(_, '*')) = chars.peek() {
+                    chars.next(); // consume '*'
+                    state = State::InComment { start_pos: pos };
+                    // Push spaces for the opening delimiter
+                    result.push(' ');
+                    result.push(' ');
+                    continue;
+                }
+                // Check for string start
+                if ch == '"' {
+                    state = State::InDoubleQuotedString;
+                }
+                if ch == '\'' {
+                    state = State::InSingleQuotedString;
+                }
+                // Copy character (including string delimiters)
+                result.push(ch);
+            }
+            State::InDoubleQuotedString => {
+                // Handle escape sequence
+                if ch == '\\' {
+                    result.push(ch);
+                    if let Some((_, escaped)) = chars.next() {
+                        result.push(escaped);
+                    }
+                    continue;
+                }
+                // Check for string end
+                if ch == '"' {
+                    state = State::Normal;
+                }
+                // Copy string content (including closing quote)
+                result.push(ch);
+            }
+            State::InSingleQuotedString => {
+                // Handle escape sequence
+                if ch == '\\' {
+                    result.push(ch);
+                    if let Some((_, escaped)) = chars.next() {
+                        result.push(escaped);
+                    }
+                    continue;
+                }
+                // Check for string end
+                if ch == '\'' {
+                    state = State::Normal;
+                }
+                // Copy string content (including closing quote)
+                result.push(ch);
+            }
+            State::InComment { .. } => {
+                // Check for comment end: *)
+                if ch == '*' && let Some(&(_, ')')) = chars.peek() {
+                    chars.next(); // consume ')'
+                    // Push spaces for the closing delimiter
+                    result.push(' ');
+                    result.push(' ');
+                    state = State::Normal;
+                    continue;
+                }
+                // Preserve newlines to maintain line numbers, replace other chars with space
+                if ch == '\n' {
+                    result.push('\n');
+                } else {
+                    result.push(' ');
+                }
+            }
+        }
+    }
+
+    // Check if we ended in an unclosed comment
+    if let State::InComment { start_pos } = state {
+        return Err(CommentError::UnclosedComment { position: start_pos });
+    }
+
+    Ok(result)
 }
 
 /// A deterministic string generator from EBNF grammars.
@@ -2783,5 +2941,313 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             saw_open_paren,
             saw_close_paren
         );
+    }
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::*;
+
+    // ==========================================================================
+    // Basic functionality
+    // ==========================================================================
+
+    #[test]
+    fn strip_single_line_comment() {
+        let src = r#"digit = "0" ; (* comment *)"#;
+        let result = strip_comments(src).unwrap();
+        assert_eq!(result, r#"digit = "0" ;              "#);
+        assert!(!result.contains("comment"));
+    }
+
+    #[test]
+    fn strip_multiline_comment() {
+        let src = "digit = \"0\" ;\n(* line1\nline2\nline3 *)";
+        let result = strip_comments(src).unwrap();
+        // Newlines should be preserved
+        assert_eq!(result.lines().count(), 4);
+        assert!(!result.contains("line1"));
+        assert!(!result.contains("line2"));
+        assert!(!result.contains("line3"));
+    }
+
+    // ==========================================================================
+    // Edge cases - boundaries
+    // ==========================================================================
+
+    #[test]
+    fn empty_comment() {
+        let src = r#"digit = "0" ; (**)"#;
+        let result = strip_comments(src).unwrap();
+        assert_eq!(result, r#"digit = "0" ;     "#);
+    }
+
+    #[test]
+    fn comment_at_start() {
+        let src = r#"(* start *) digit = "0" ;"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.trim_start().starts_with("digit"));
+    }
+
+    #[test]
+    fn comment_at_end() {
+        let src = r#"digit = "0" ; (* end *)"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains("digit"));
+        assert!(!result.contains("end"));
+    }
+
+    #[test]
+    fn only_comment() {
+        let src = "(* just a comment *)";
+        let result = strip_comments(src).unwrap();
+        assert!(result.trim().is_empty() || result.chars().all(|c| c == ' '));
+    }
+
+    #[test]
+    fn empty_input() {
+        let result = strip_comments("").unwrap();
+        assert_eq!(result, "");
+    }
+
+    // ==========================================================================
+    // Multiple comments
+    // ==========================================================================
+
+    #[test]
+    fn multiple_comments() {
+        let src = r#"(* first *) digit = "0" ; (* second *) letter = "a" ; (* third *)"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains("digit"));
+        assert!(result.contains("letter"));
+        assert!(!result.contains("first"));
+        assert!(!result.contains("second"));
+        assert!(!result.contains("third"));
+    }
+
+    #[test]
+    fn consecutive_comments() {
+        let src = "(* one *)(* two *)(* three *)";
+        let result = strip_comments(src).unwrap();
+        assert!(result.trim().is_empty() || result.chars().all(|c| c == ' '));
+    }
+
+    // ==========================================================================
+    // String literal protection (critical)
+    // ==========================================================================
+
+    #[test]
+    fn comment_syntax_in_double_quoted_string_preserved() {
+        let src = r#"marker = "(* not a comment *)" ;"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains("(* not a comment *)"));
+    }
+
+    #[test]
+    fn comment_syntax_in_single_quoted_string_preserved() {
+        let src = r#"marker = '(* not a comment *)' ;"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains("(* not a comment *)"));
+    }
+
+    #[test]
+    fn partial_comment_syntax_in_string() {
+        // "(*" alone in a string
+        let src1 = r#"open = "(*" ;"#;
+        let result1 = strip_comments(src1).unwrap();
+        assert_eq!(result1, src1);
+
+        // "*)" alone in a string
+        let src2 = r#"close = "*)" ;"#;
+        let result2 = strip_comments(src2).unwrap();
+        assert_eq!(result2, src2);
+    }
+
+    #[test]
+    fn escaped_quote_in_double_string() {
+        // String with escaped quote: "foo \" bar"
+        let src = r#"escaped = "foo \" bar (* still string *)" ;"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains("(* still string *)"));
+    }
+
+    #[test]
+    fn escaped_quote_in_single_string() {
+        // String with escaped quote: 'foo \' bar'
+        let src = r#"escaped = 'foo \' bar (* still string *)' ;"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains("(* still string *)"));
+    }
+
+    // ==========================================================================
+    // Error handling
+    // ==========================================================================
+
+    #[test]
+    fn unclosed_comment_error() {
+        let src = "(* unclosed comment";
+        let err = strip_comments(src).unwrap_err();
+        assert_eq!(err, CommentError::UnclosedComment { position: 0 });
+    }
+
+    #[test]
+    fn unclosed_comment_at_offset() {
+        let src = r#"digit = "0" ; (* unclosed"#;
+        let err = strip_comments(src).unwrap_err();
+        // The comment starts at byte position 14
+        assert_eq!(err, CommentError::UnclosedComment { position: 14 });
+    }
+
+    // ==========================================================================
+    // Line preservation
+    // ==========================================================================
+
+    #[test]
+    fn preserves_line_count() {
+        let src = "line1\n(* comment\nspanning\nlines *)\nline5";
+        let result = strip_comments(src).unwrap();
+        assert_eq!(src.lines().count(), result.lines().count());
+    }
+
+    // ==========================================================================
+    // Non-comments
+    // ==========================================================================
+
+    #[test]
+    fn asterisk_not_comment() {
+        // Regex * operator should not be treated as comment
+        let src = r#"digits = digit* ;"#;
+        let result = strip_comments(src).unwrap();
+        assert_eq!(result, src);
+    }
+
+    #[test]
+    fn parentheses_not_comment() {
+        // Grouping parentheses should not be treated as comment
+        let src = r#"group = ( "a" | "b" ) ;"#;
+        let result = strip_comments(src).unwrap();
+        assert_eq!(result, src);
+    }
+
+    #[test]
+    fn star_paren_sequence_not_comment() {
+        // *) alone is not a comment closer if we're not in a comment
+        let src = r#"pattern = digit *) ;"#;
+        let result = strip_comments(src).unwrap();
+        assert_eq!(result, src);
+    }
+
+    #[test]
+    fn no_comments_unchanged() {
+        let src = r#"digit = "0" | "1" | "2" ;"#;
+        let result = strip_comments(src).unwrap();
+        assert_eq!(result, src);
+    }
+
+    // ==========================================================================
+    // Nested comments
+    // ==========================================================================
+
+    #[test]
+    fn nested_comment_syntax_not_supported() {
+        // (* outer (* inner *) still in outer? *)
+        // First *) closes the comment
+        let src = "(* outer (* inner *) rest";
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains("rest"));
+    }
+
+    // ==========================================================================
+    // Real-world usage
+    // ==========================================================================
+
+    #[test]
+    fn real_grammar_with_comments() {
+        let src = r#"
+(* Calculator grammar *)
+expression = term , { ( "+" | "-" ) , term } ;
+(* Terms are products/quotients *)
+term = factor , { ( "*" | "/" ) , factor } ;
+factor = number | "(" , expression , ")" ; (* parenthesized expressions *)
+number = digit , { digit } ;
+digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+"#;
+        let result = strip_comments(src).unwrap();
+        // Comments should be stripped
+        assert!(!result.contains("Calculator grammar"));
+        assert!(!result.contains("Terms are"));
+        assert!(!result.contains("parenthesized expressions"));
+        // Grammar rules should remain
+        assert!(result.contains("expression"));
+        assert!(result.contains("term"));
+        assert!(result.contains("factor"));
+        assert!(result.contains("number"));
+        assert!(result.contains("digit"));
+        // Should be parseable
+        let grammar = ebnf::get_grammar(&result);
+        assert!(grammar.is_ok());
+    }
+
+    #[test]
+    fn integration_with_generator() {
+        let src = r#"
+(* Simple grammar with comments *)
+greeting = "Hello" , " " , name ;
+name = "World" ; (* the name *)
+"#;
+        let stripped = strip_comments(src).unwrap();
+        let grammar = ebnf::get_grammar(&stripped).unwrap();
+        let mut generator = Generator::with_seed(&grammar, 42);
+        let output = generator.generate().unwrap();
+        assert_eq!(output, "Hello World");
+    }
+
+    // ==========================================================================
+    // UTF-8 and special character handling
+    // ==========================================================================
+
+    #[test]
+    fn utf8_content_preserved() {
+        // UTF-8 characters in grammar should be preserved
+        let src = r#"greeting = "Café" ; (* French coffee *)"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains("Café"));
+        assert!(!result.contains("French"));
+    }
+
+    #[test]
+    fn utf8_in_comment_replaced_with_spaces() {
+        // UTF-8 characters in comments should be replaced (one space per char)
+        let src = "(* 日本語 *)";
+        let result = strip_comments(src).unwrap();
+        assert!(!result.contains("日"));
+        // Result should be all spaces
+        assert!(result.chars().all(|c| c == ' '));
+    }
+
+    #[test]
+    fn backslash_at_end_of_string() {
+        // String ending with escaped backslash followed by comment
+        let src = r#"escape = "foo\\" ; (* comment *)"#;
+        let result = strip_comments(src).unwrap();
+        assert!(result.contains(r#""foo\\""#));
+        assert!(!result.contains("comment"));
+    }
+
+    #[test]
+    fn multiple_strings_on_one_line() {
+        let src = r#"multi = "a" | "b (* not comment *)" | "c" ;"#;
+        let result = strip_comments(src).unwrap();
+        // Should preserve all strings including the one with comment-like content
+        assert_eq!(result, src);
+    }
+
+    #[test]
+    fn comment_containing_quote_like_content() {
+        let src = r#"(* this contains "quotes" and 'apostrophes' *) rule = "x" ;"#;
+        let result = strip_comments(src).unwrap();
+        assert!(!result.contains("quotes"));
+        assert!(!result.contains("apostrophes"));
+        assert!(result.contains(r#"rule = "x""#));
     }
 }
