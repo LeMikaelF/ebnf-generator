@@ -20,12 +20,17 @@
 //! # }
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use ebnf::{Expression, Grammar, Node, RegexExtKind, SymbolKind};
+use lru::LruCache;
 use rand_chacha::ChaCha8Rng;
 use rand::SeedableRng;
 use thiserror::Error;
+
+/// Default capacity for the regex cache (number of entries before LRU eviction).
+const REGEX_CACHE_CAPACITY: usize = 100;
 
 /// Simple RNG trait requiring only two core operations.
 pub trait SimpleRng {
@@ -128,7 +133,8 @@ pub struct Generator<'g, R: SimpleRng> {
     rules: BTreeMap<&'g str, &'g Expression>,
     rng: R,
     config: GeneratorConfig,
-    regex_cache: HashMap<String, rand_regex::Regex>,
+    /// LRU cache for compiled regex patterns with bounded memory usage.
+    regex_cache: LruCache<String, rand_regex::Regex>,
 }
 
 impl<'g> Generator<'g, ChaChaRng> {
@@ -272,7 +278,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             rules,
             rng,
             config,
-            regex_cache: HashMap::new(),
+            regex_cache: LruCache::new(NonZeroUsize::new(REGEX_CACHE_CAPACITY).unwrap()),
         }
     }
 
@@ -435,17 +441,17 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         use rand::Rng;
         use rand_regex::Regex;
 
-        // Fast path: cache hit with single lookup
+        // Fast path: cache hit with single lookup (also updates LRU order)
         if let Some(regex) = self.regex_cache.get(pattern) {
             let mut adapter = RngAdapter(&mut self.rng);
             buf.push_str(&adapter.sample::<String, _>(regex));
             return Ok(());
         }
 
-        // Slow path: compile, cache, and generate
+        // Slow path: compile, cache (with LRU eviction if full), and generate
         let compiled = Regex::compile(pattern, self.config.max_repetitions as u32)
             .map_err(|err| GeneratorError::InvalidRegex(format!("{}: {}", pattern, err)))?;
-        self.regex_cache.insert(pattern.to_string(), compiled);
+        self.regex_cache.put(pattern.to_string(), compiled);
 
         let regex = self.regex_cache.get(pattern).expect("just inserted");
         let mut adapter = RngAdapter(&mut self.rng);
@@ -1726,6 +1732,31 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             let mut generator = Generator::with_seed(&grammar, 42);
             let result = generator.generate_invalid_rule("nonexistent", 0.5);
             assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
+        }
+
+        #[test]
+        fn regex_cache_has_bounded_size() {
+            // Create a grammar with many different regex patterns to exceed cache capacity
+            let mut rules = String::new();
+            for i in 0..150 {
+                rules.push_str(&format!("r{} = #'[a-z]{{{}}}' ;\n", i, i + 1));
+            }
+            rules.push_str("start = r0 ;\n");
+            let grammar = ebnf::get_grammar(&rules).unwrap();
+            let mut generator = Generator::with_seed(&grammar, 42);
+
+            // Generate from all rules to fill and exceed the cache
+            for i in 0..150 {
+                generator.generate_rule(&format!("r{}", i)).unwrap();
+            }
+
+            // The cache should have bounded size (REGEX_CACHE_CAPACITY = 100)
+            assert!(
+                generator.regex_cache.len() <= super::REGEX_CACHE_CAPACITY,
+                "Cache size {} exceeds capacity {}",
+                generator.regex_cache.len(),
+                super::REGEX_CACHE_CAPACITY
+            );
         }
     }
 
