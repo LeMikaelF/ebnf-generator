@@ -169,6 +169,82 @@ impl<'g> Generator<'g, ChaChaRng> {
     pub fn from_entropy(grammar: &'g Grammar) -> Self {
         Self::with_seed(grammar, rand::random())
     }
+
+    /// Create a builder for configuring a generator.
+    ///
+    /// # Examples
+    /// ```rust
+    /// use ebnf_generator::Generator;
+    ///
+    /// # fn main() {
+    /// let grammar = ebnf::get_grammar(r#"digit = "0" | "1" | "2" ;"#).unwrap();
+    /// let mut generator = Generator::builder(&grammar)
+    ///     .seed(42)
+    ///     .max_depth(100)
+    ///     .max_repetitions(3)
+    ///     .build();
+    /// let result = generator.generate().unwrap();
+    /// # }
+    /// ```
+    pub fn builder(grammar: &'g Grammar) -> GeneratorBuilder<'g> {
+        GeneratorBuilder::new(grammar)
+    }
+}
+
+/// Builder for configuring a [`Generator`].
+///
+/// Use [`Generator::builder`] to create an instance.
+#[must_use = "builders do nothing unless you call .build()"]
+pub struct GeneratorBuilder<'g> {
+    grammar: &'g Grammar,
+    seed: Option<u64>,
+    config: GeneratorConfig,
+}
+
+impl<'g> GeneratorBuilder<'g> {
+    /// Create a new builder for the given grammar.
+    pub fn new(grammar: &'g Grammar) -> Self {
+        Self {
+            grammar,
+            seed: None,
+            config: GeneratorConfig::default(),
+        }
+    }
+
+    /// Set the seed for deterministic generation.
+    ///
+    /// If not set, entropy from the system will be used.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set the maximum recursion depth (default: 500).
+    ///
+    /// # Panics
+    /// Panics on `build()` if depth is zero.
+    pub fn max_depth(mut self, depth: usize) -> Self {
+        self.config.max_depth = depth;
+        self
+    }
+
+    /// Set the maximum repetitions for `{...}` repeats (default: 5).
+    ///
+    /// # Panics
+    /// Panics on `build()` if reps is zero.
+    pub fn max_repetitions(mut self, reps: usize) -> Self {
+        self.config.max_repetitions = reps;
+        self
+    }
+
+    /// Build the generator with the configured options.
+    ///
+    /// # Panics
+    /// Panics if `max_depth` or `max_repetitions` is zero.
+    pub fn build(self) -> Generator<'g, ChaChaRng> {
+        let seed = self.seed.unwrap_or_else(rand::random);
+        Generator::with_config(self.grammar, ChaChaRng::from_seed(seed), self.config)
+    }
 }
 
 impl<'g, R: SimpleRng> Generator<'g, R> {
