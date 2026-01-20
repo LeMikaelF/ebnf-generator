@@ -301,10 +301,10 @@ mod invalid_generation {
     }
 
     #[divan::bench]
-    fn generate_invalid_from_rule(bencher: Bencher) {
+    fn generate_invalid_rule(bencher: Bencher) {
         let grammar = ebnf::get_grammar(super::ARITHMETIC_GRAMMAR).unwrap();
         bencher
             .with_inputs(|| Generator::with_seed(&grammar, 42))
-            .bench_values(|mut g| black_box(g.generate_invalid_from_rule("expression", 0.5).unwrap()));
+            .bench_values(|mut g| black_box(g.generate_invalid_rule("expression", 0.5).unwrap()));
     }
 }

@@ -488,7 +488,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
 
         let max_attempts = 10;
         for _ in 0..max_attempts {
-            match self.generate_invalid_rule(&first_rule.lhs, temperature) {
+            match self.generate_invalid_rule_impl(&first_rule.lhs, temperature) {
                 Ok(result) => return Ok(result),
                 Err(GeneratorError::MaxDepthExceeded) => continue,
                 Err(e) => return Err(e),
@@ -499,12 +499,12 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     }
 
     /// Generate an invalid string from a specific rule with controlled chaos.
-    pub fn generate_invalid_from_rule(&mut self, rule_name: &str, temperature: f64) -> Result<String, GeneratorError> {
+    pub fn generate_invalid_rule(&mut self, rule_name: &str, temperature: f64) -> Result<String, GeneratorError> {
         let temperature = temperature.clamp(0.0, 1.0);
-        self.generate_invalid_rule(rule_name, temperature)
+        self.generate_invalid_rule_impl(rule_name, temperature)
     }
 
-    fn generate_invalid_rule(&mut self, rule_name: &str, temperature: f64) -> Result<String, GeneratorError> {
+    fn generate_invalid_rule_impl(&mut self, rule_name: &str, temperature: f64) -> Result<String, GeneratorError> {
         let expr = self
             .rules
             .get(rule_name)
@@ -1724,7 +1724,7 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         fn invalid_from_unknown_rule_error() {
             let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
             let mut generator = Generator::with_seed(&grammar, 42);
-            let result = generator.generate_invalid_from_rule("nonexistent", 0.5);
+            let result = generator.generate_invalid_rule("nonexistent", 0.5);
             assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
         }
     }
@@ -2117,21 +2117,21 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
     }
 
     #[test]
-    fn generate_invalid_from_rule_works() {
+    fn generate_invalid_rule_works() {
         let grammar = get_grammar();
         let mut generator = Generator::with_seed(&grammar, 42);
 
         // Should be able to generate from specific rules
-        let _result = generator.generate_invalid_from_rule("expression", 0.5).unwrap();
-        let _result = generator.generate_invalid_from_rule("number", 0.5).unwrap();
-        let _result = generator.generate_invalid_from_rule("digit", 0.5).unwrap();
+        let _result = generator.generate_invalid_rule("expression", 0.5).unwrap();
+        let _result = generator.generate_invalid_rule("number", 0.5).unwrap();
+        let _result = generator.generate_invalid_rule("digit", 0.5).unwrap();
     }
 
     #[test]
     fn unknown_rule_returns_error() {
         let grammar = get_grammar();
         let mut generator = Generator::with_seed(&grammar, 42);
-        let result = generator.generate_invalid_from_rule("nonexistent", 0.5);
+        let result = generator.generate_invalid_rule("nonexistent", 0.5);
         assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
     }
 
