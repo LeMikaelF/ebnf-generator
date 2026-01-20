@@ -675,23 +675,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             .first()
             .ok_or_else(|| GeneratorError::UnknownRule("no rules in grammar".to_string()))?;
 
-        // Retry mechanism for depth exceeded (the RNG state changes between attempts)
-        let mut last_error = None;
-        for _ in 0..self.config.max_generation_attempts {
-            match self.generate_rule(&first_rule.lhs) {
-                Ok(result) => return Ok(result),
-                Err(e @ GeneratorError::MaxDepthExceeded { .. }) => {
-                    last_error = Some(e);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-
-        Err(last_error.unwrap_or(GeneratorError::MaxDepthExceeded {
-            depth_reached: self.config.max_depth + 1,
-            max_depth: self.config.max_depth,
-        }))
+        self.generate_rule(&first_rule.lhs)
     }
 
     /// Generate a string from a specific rule.
@@ -733,13 +717,13 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     }
 
     /// Internal buffer-passing generation method for better performance.
+    /// When depth exceeds max_depth, silently truncates (produces empty output for that subtree)
+    /// rather than failing, ensuring generation always succeeds.
     #[inline]
     fn generate_node_into(&mut self, node: &Node, depth: usize, buf: &mut String) -> Result<(), GeneratorError> {
+        // Soft depth limit: truncate instead of failing (like abnfgen)
         if depth > self.config.max_depth {
-            return Err(GeneratorError::MaxDepthExceeded {
-                depth_reached: depth,
-                max_depth: self.config.max_depth,
-            });
+            return Ok(());
         }
 
         match node {
@@ -770,8 +754,52 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 }
                 SymbolKind::Alternation => {
                     let alternatives = collect_alternatives(node);
-                    let idx = (self.rng.next_u64() as usize) % alternatives.len();
-                    let chosen = alternatives[idx];
+
+                    // When approaching depth limit, prefer shallow alternatives (no rule references)
+                    // to avoid infinite recursion. Start preferring at 50% of max_depth.
+                    let prefer_shallow_threshold = self.config.max_depth / 2;
+                    let force_shallow_threshold = self.config.max_depth * 4 / 5;
+
+                    let chosen = if depth >= force_shallow_threshold {
+                        // Must use shallow alternative if available
+                        let shallow: Vec<_> = alternatives.iter()
+                            .filter(|n| !node_contains_terminal(n))
+                            .collect();
+                        if !shallow.is_empty() {
+                            let idx = (self.rng.next_u64() as usize) % shallow.len();
+                            shallow[idx]
+                        } else {
+                            // No shallow alternatives, pick any (may truncate later)
+                            let idx = (self.rng.next_u64() as usize) % alternatives.len();
+                            alternatives[idx]
+                        }
+                    } else if depth >= prefer_shallow_threshold {
+                        // Bias toward shallow alternatives based on depth
+                        let shallow: Vec<_> = alternatives.iter()
+                            .filter(|n| !node_contains_terminal(n))
+                            .collect();
+                        if !shallow.is_empty() {
+                            // Probability of choosing shallow increases with depth
+                            let progress = (depth - prefer_shallow_threshold) as f64
+                                / (force_shallow_threshold - prefer_shallow_threshold) as f64;
+                            let use_shallow = (self.rng.next_u64() as f64 / u64::MAX as f64) < (0.5 + 0.5 * progress);
+                            if use_shallow {
+                                let idx = (self.rng.next_u64() as usize) % shallow.len();
+                                shallow[idx]
+                            } else {
+                                let idx = (self.rng.next_u64() as usize) % alternatives.len();
+                                alternatives[idx]
+                            }
+                        } else {
+                            let idx = (self.rng.next_u64() as usize) % alternatives.len();
+                            alternatives[idx]
+                        }
+                    } else {
+                        // Normal random selection
+                        let idx = (self.rng.next_u64() as usize) % alternatives.len();
+                        alternatives[idx]
+                    };
+
                     self.generate_node_into(chosen, depth + 1, buf)
                 }
             },
@@ -896,29 +924,13 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     /// # }
     /// ```
     pub fn generate_invalid(&mut self, temperature: Temperature) -> Result<String, GeneratorError> {
-        let temp = temperature.value();
         let first_rule = self
             .grammar
             .expressions
             .first()
             .ok_or_else(|| GeneratorError::UnknownRule("no rules in grammar".to_string()))?;
 
-        let mut last_error = None;
-        for _ in 0..self.config.max_generation_attempts {
-            match self.generate_invalid_rule_impl(&first_rule.lhs, temp) {
-                Ok(result) => return Ok(result),
-                Err(e @ GeneratorError::MaxDepthExceeded { .. }) => {
-                    last_error = Some(e);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-
-        Err(last_error.unwrap_or(GeneratorError::MaxDepthExceeded {
-            depth_reached: self.config.max_depth + 1,
-            max_depth: self.config.max_depth,
-        }))
+        self.generate_invalid_rule_impl(&first_rule.lhs, temperature.value())
     }
 
     /// Generate an invalid string from a specific rule with controlled chaos.
@@ -1182,11 +1194,9 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
         temperature: f64,
         buf: &mut String,
     ) -> Result<(), GeneratorError> {
+        // Soft depth limit: truncate instead of failing
         if depth > self.config.max_depth {
-            return Err(GeneratorError::MaxDepthExceeded {
-                depth_reached: depth,
-                max_depth: self.config.max_depth,
-            });
+            return Ok(());
         }
 
         // After INVALID_GEN_FALLBACK_DEPTH, fall back to valid generation to prevent
@@ -1367,6 +1377,37 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                 }
                 SymbolKind::Alternation => {
                     let alternatives = collect_alternatives(node);
+
+                    // Choose alternative with shallow preference at depth
+                    let prefer_shallow_threshold = self.config.max_depth / 2;
+                    let force_shallow_threshold = self.config.max_depth * 4 / 5;
+
+                    let choose_idx = |rng: &mut R, alts: &[&Node], depth: usize| -> usize {
+                        if depth >= force_shallow_threshold {
+                            let shallow_indices: Vec<_> = alts.iter().enumerate()
+                                .filter(|(_, n)| !node_contains_terminal(n))
+                                .map(|(i, _)| i)
+                                .collect();
+                            if !shallow_indices.is_empty() {
+                                return shallow_indices[(rng.next_u64() as usize) % shallow_indices.len()];
+                            }
+                        } else if depth >= prefer_shallow_threshold {
+                            let shallow_indices: Vec<_> = alts.iter().enumerate()
+                                .filter(|(_, n)| !node_contains_terminal(n))
+                                .map(|(i, _)| i)
+                                .collect();
+                            if !shallow_indices.is_empty() {
+                                let progress = (depth - prefer_shallow_threshold) as f64
+                                    / (force_shallow_threshold - prefer_shallow_threshold) as f64;
+                                let use_shallow = (rng.next_u64() as f64 / u64::MAX as f64) < (0.5 + 0.5 * progress);
+                                if use_shallow {
+                                    return shallow_indices[(rng.next_u64() as usize) % shallow_indices.len()];
+                                }
+                            }
+                        }
+                        (rng.next_u64() as usize) % alts.len()
+                    };
+
                     if self.should_inject_fault(temperature, FAULT_PROB_ALTERNATION, depth) {
                         let severity = self.fault_severity(temperature);
                         let fault_type = (self.rng.next_u64() as usize) % 10;
@@ -1378,24 +1419,20 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                             }
                             5..=7 => {
                                 // Mixed branches (concatenate outputs from multiple branches) (30%)
-                                let idx1 = (self.rng.next_u64() as usize) % alternatives.len();
-                                let idx2 = (self.rng.next_u64() as usize) % alternatives.len();
-                                let chosen1 = alternatives[idx1];
-                                let chosen2 = alternatives[idx2];
-                                self.generate_invalid_node_into(chosen1, depth + 1, temperature, buf)?;
-                                self.generate_invalid_node_into(chosen2, depth + 1, temperature, buf)
+                                let idx1 = choose_idx(&mut self.rng, &alternatives, depth);
+                                let idx2 = choose_idx(&mut self.rng, &alternatives, depth);
+                                self.generate_invalid_node_into(alternatives[idx1], depth + 1, temperature, buf)?;
+                                self.generate_invalid_node_into(alternatives[idx2], depth + 1, temperature, buf)
                             }
                             _ => {
                                 // Normal selection with child faulting (20%)
-                                let idx = (self.rng.next_u64() as usize) % alternatives.len();
-                                let chosen = alternatives[idx];
-                                self.generate_invalid_node_into(chosen, depth + 1, temperature, buf)
+                                let idx = choose_idx(&mut self.rng, &alternatives, depth);
+                                self.generate_invalid_node_into(alternatives[idx], depth + 1, temperature, buf)
                             }
                         }
                     } else {
-                        let idx = (self.rng.next_u64() as usize) % alternatives.len();
-                        let chosen = alternatives[idx];
-                        self.generate_invalid_node_into(chosen, depth + 1, temperature, buf)
+                        let idx = choose_idx(&mut self.rng, &alternatives, depth);
+                        self.generate_invalid_node_into(alternatives[idx], depth + 1, temperature, buf)
                     }
                 }
             },
@@ -1638,6 +1675,23 @@ fn collect_alternatives(node: &Node) -> Vec<&Node> {
         }
     }
     alternatives
+}
+
+/// Check if a node contains any Terminal (rule reference) nodes.
+/// Used to identify "shallow" alternatives that don't recurse into other rules.
+fn node_contains_terminal(node: &Node) -> bool {
+    match node {
+        Node::Terminal(_) => true,
+        Node::String(_) | Node::RegexString(_) | Node::Unknown => false,
+        Node::Group(inner) | Node::Optional(inner) | Node::Repeat(inner) => {
+            node_contains_terminal(inner)
+        }
+        Node::RegexExt(inner, _) => node_contains_terminal(inner),
+        Node::Multiple(nodes) => nodes.iter().any(node_contains_terminal),
+        Node::Symbol(left, _, right) => {
+            node_contains_terminal(left) || node_contains_terminal(right)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2140,8 +2194,9 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         }
 
         #[test]
-        fn max_depth_error() {
+        fn max_depth_truncates_instead_of_failing() {
             // Use a very simple recursive grammar that will definitely exceed depth 5
+            // With the new abnfgen-style behavior, this truncates instead of failing
             let grammar = ebnf::get_grammar(r#"a = a ;"#).unwrap();
             let config = GeneratorConfig {
                 max_depth: 5,
@@ -2150,7 +2205,9 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             };
             let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
             let result = generator.generate();
-            assert!(matches!(result, Err(GeneratorError::MaxDepthExceeded { .. })));
+            // Should succeed with truncated (empty) output instead of failing
+            assert!(result.is_ok());
+            assert!(result.unwrap().is_empty());
         }
 
         #[test]

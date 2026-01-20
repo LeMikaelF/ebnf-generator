@@ -1,0 +1,10 @@
+[package]
+name = "ebnf-gen"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ebnf-generator = { path = ".." }
+ebnf = "0.1.4"
+clap = { version = "4.5", features = ["derive"] }
+rand = "0.8"
