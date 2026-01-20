@@ -7,13 +7,16 @@ This crate creates random but deterministic expressions from an EBNF grammar.
 - **Deterministic generation**: Uses ChaCha8Rng for portable, reproducible output
 - **Handles all EBNF node types**: String literals, terminals, concatenation, alternation, optionals, repetition, groups, and regex patterns
 - **Backpressure mechanism**: Automatically reduces expansion probability at depth to prevent infinite recursion
-- **Comment preprocessing**: Strips `(* ... *)` (ISO EBNF, nestable) and `// ...` (C-style) comments
-- **Configurable**: Adjust max depth and repetition limits
+- **Invalid string generation**: Generate malformed strings with configurable "temperature" for parser fuzzing
+- **Iterator API**: Generate continuous streams of strings
+- **Configurable**: Adjust max depth, repetition limits, and retry attempts with presets for common use cases
 
 ## Usage
 
+### Basic Generation
+
 ```rust
-use ebnf_generator::{Generator, GeneratorConfig, strip_comments};
+use ebnf_generator::Generator;
 
 // Parse a grammar
 let grammar_src = r#"
@@ -32,6 +35,69 @@ let expr = generator.generate().unwrap();
 println!("{}", expr);  // Same output every time with seed 42
 ```
 
+### Builder Pattern
+
+```rust
+use ebnf_generator::Generator;
+
+let grammar = ebnf::get_grammar(r#"digit = "0" | "1" | "2" ;"#).unwrap();
+
+let mut generator = Generator::builder(&grammar)
+    .seed(42)
+    .max_depth(100)
+    .max_repetitions(3)
+    .max_generation_attempts(5)
+    .build();
+```
+
+### Configuration Presets
+
+```rust
+use ebnf_generator::GeneratorConfig;
+
+// For fuzzing - higher limits for complex output
+let config = GeneratorConfig::fuzzing();
+
+// For testing - balanced defaults
+let config = GeneratorConfig::testing();
+
+// For quick generation - minimal output
+let config = GeneratorConfig::quick();
+```
+
+### Iterator API
+
+```rust
+use ebnf_generator::Generator;
+
+let grammar = ebnf::get_grammar(r#"digit = "0" | "1" | "2" ;"#).unwrap();
+let mut generator = Generator::with_seed(&grammar, 42);
+
+// Generate 10 strings
+for result in generator.iter().take(10) {
+    println!("{}", result.unwrap());
+}
+```
+
+### Invalid String Generation
+
+Generate malformed strings for parser fuzzing with temperature-controlled chaos:
+
+```rust
+use ebnf_generator::{Generator, Temperature};
+
+let grammar = ebnf::get_grammar(r#"test = "hello" , " " , "world" ;"#).unwrap();
+let mut generator = Generator::with_seed(&grammar, 42);
+
+// Use preset temperatures
+let subtle = generator.generate_invalid(Temperature::SUBTLE).unwrap();   // ~2-5% faults
+let moderate = generator.generate_invalid(Temperature::MODERATE).unwrap(); // ~10-25% faults
+let chaotic = generator.generate_invalid(Temperature::CHAOS).unwrap();   // maximum faults
+
+// Or specify a custom temperature (0.0 to 1.0)
+let custom = generator.generate_invalid(Temperature::new(0.3)).unwrap();
+```
+
 ## Benchmarks
 
 Run benchmarks with:
@@ -43,5 +109,5 @@ cargo bench
 Benchmarks cover:
 - Generator performance with simple and complex grammars
 - Individual EBNF node type performance (string, terminal, concatenation, alternation, group, optional, repeat, regex)
-- Comment stripping at various input sizes
-- Arithmetic expression validation
+- Invalid generation at various temperature levels
+- Configuration variants
