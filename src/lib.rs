@@ -133,6 +133,18 @@ pub struct Generator<'g, R: SimpleRng> {
 
 impl<'g> Generator<'g, ChaChaRng> {
     /// Create a generator with a seed (uses ChaChaRng for determinism).
+    ///
+    /// # Examples
+    /// ```rust
+    /// use ebnf_generator::Generator;
+    ///
+    /// # fn main() {
+    /// let grammar = ebnf::get_grammar(r#"digit = "0" | "1" | "2" ;"#).unwrap();
+    /// let mut generator = Generator::with_seed(&grammar, 42);
+    /// // Same seed always produces the same output
+    /// let result = generator.generate().unwrap();
+    /// # }
+    /// ```
     pub fn with_seed(grammar: &'g Grammar, seed: u64) -> Self {
         Self::new(grammar, ChaChaRng::from_seed(seed))
     }
@@ -163,6 +175,18 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
 
     /// Generate a string from the first rule in the grammar.
     /// Retries up to 10 times on MaxDepthExceeded errors.
+    ///
+    /// # Examples
+    /// ```rust
+    /// use ebnf_generator::Generator;
+    ///
+    /// # fn main() {
+    /// let grammar = ebnf::get_grammar(r#"greeting = "Hello, " , "World" ;"#).unwrap();
+    /// let mut generator = Generator::with_seed(&grammar, 42);
+    /// let output = generator.generate().unwrap();
+    /// assert_eq!(output, "Hello, World");
+    /// # }
+    /// ```
     pub fn generate(&mut self) -> Result<String, GeneratorError> {
         let first_rule = self
             .grammar
@@ -335,6 +359,22 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     /// - `0.1`: Subtle faults (~2-5% of decision points affected)
     /// - `0.5`: Moderate faults (~10-25% affected)
     /// - `1.0`: Maximum chaos (all nodes can fault)
+    ///
+    /// # Examples
+    /// ```rust
+    /// use ebnf_generator::Generator;
+    ///
+    /// # fn main() {
+    /// let grammar = ebnf::get_grammar(r#"test = "hello" ;"#).unwrap();
+    /// let mut generator = Generator::with_seed(&grammar, 42);
+    ///
+    /// // Low temperature: mostly valid with occasional faults
+    /// let mild = generator.generate_invalid(0.1).unwrap();
+    ///
+    /// // High temperature: more likely to produce invalid output
+    /// let chaotic = generator.generate_invalid(0.9).unwrap();
+    /// # }
+    /// ```
     pub fn generate_invalid(&mut self, temperature: f64) -> Result<String, GeneratorError> {
         let temperature = temperature.clamp(0.0, 1.0);
         let first_rule = self
@@ -1087,6 +1127,20 @@ fn collect_alternatives(node: &Node) -> Vec<&Node> {
 ///
 /// Uses byte-based iteration for efficiency. Safe because all comment
 /// delimiters are ASCII, and we copy raw byte ranges from the input.
+///
+/// # Examples
+/// ```rust
+/// use ebnf_generator::strip_comments;
+///
+/// let input = r#"
+/// (* This is a block comment *)
+/// rule = "value" ; // line comment
+/// "#;
+/// let clean = strip_comments(input);
+/// assert!(clean.contains("rule"));
+/// assert!(!clean.contains("block comment"));
+/// assert!(!clean.contains("line comment"));
+/// ```
 pub fn strip_comments(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
     let bytes = input.as_bytes();
