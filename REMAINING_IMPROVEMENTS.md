@@ -21,6 +21,15 @@ The following items have been implemented:
 - ~~**Item 11:** Add Missing Error Path Tests~~ ✓
 - ~~**Item 12:** Add Benchmark for Invalid Generation~~ ✓
 
+**Low Priority:**
+- ~~**Item 4:** Rename `generate_invalid_from_rule` to `generate_invalid_rule`~~ ✓
+- ~~**Item 6:** Add LRU Eviction to Regex Cache~~ ✓
+- ~~**Item 7:** Add Depth Limit to Arithmetic Validator~~ ✓
+- ~~**Item 13:** Make `strip_comments` Non-Public~~ ✓
+- ~~**Item 14:** Move `arithmetic` Module Inside Tests~~ ✓
+- ~~**Item 15:** Add `Temperature` Newtype~~ ✓
+- ~~**Item 16:** Add Iterator API~~ ✓
+
 ---
 
 ## API Design Improvements
@@ -31,10 +40,8 @@ The following items have been implemented:
 ### ~~3. Add `from_entropy()` Constructor~~ ✓
 *Implemented: `Generator::from_entropy()` uses `rand::random()` for system entropy.*
 
-### 4. Rename `generate_invalid_from_rule` to `generate_invalid_rule`
-**File:** `src/lib.rs:325`
-
-For consistency with `generate_rule()`.
+### ~~4. Rename `generate_invalid_from_rule` to `generate_invalid_rule`~~ ✓
+*Implemented: Method renamed to `generate_invalid_rule()` for consistency with `generate_rule()`.*
 
 ---
 
@@ -43,33 +50,11 @@ For consistency with `generate_rule()`.
 ### ~~5. Add Config Validation~~ ✓
 *Implemented: `with_config()` now asserts `max_depth > 0` and `max_repetitions > 0`. Includes `#[should_panic]` tests.*
 
-### 6. Add LRU Eviction to Regex Cache
-**File:** `src/lib.rs:102`
+### ~~6. Add LRU Eviction to Regex Cache~~ ✓
+*Implemented: `regex_cache` now uses `LruCache` with capacity 100 entries to prevent unbounded memory growth.*
 
-The `regex_cache: HashMap<String, rand_regex::Regex>` grows unboundedly. Consider using `lru` crate:
-
-```rust
-use lru::LruCache;
-
-regex_cache: LruCache<String, rand_regex::Regex>,
-
-// In constructor:
-regex_cache: LruCache::new(NonZeroUsize::new(100).unwrap()),
-```
-
-### 7. Add Depth Limit to Arithmetic Validator
-**File:** `src/lib.rs:1229`
-
-The recursive descent parser in `arithmetic` module has no depth limit. Add a depth parameter:
-
-```rust
-fn parse_expression(&mut self, depth: usize) -> Result<(), ValidationError> {
-    if depth > MAX_PARSE_DEPTH {
-        return Err(ValidationError::TooDeep);
-    }
-    // ... rest with depth + 1 passed to recursive calls
-}
-```
+### ~~7. Add Depth Limit to Arithmetic Validator~~ ✓
+*Implemented: Added `MAX_PARSE_DEPTH` (100) constant and depth tracking in the recursive descent parser. Returns `ValidationError::TooDeep` when exceeded.*
 
 ---
 
@@ -79,42 +64,32 @@ fn parse_expression(&mut self, depth: usize) -> Result<(), ValidationError> {
 *Implemented: Added tests for `invalid_regex_error`, `empty_grammar_error`, `max_depth_config_edge`, `unclosed_comment_handling`, `with_config_panics_on_zero_max_depth`, `with_config_panics_on_zero_max_repetitions`, and `invalid_from_unknown_rule_error`.*
 
 ### ~~12. Add Benchmark for Invalid Generation~~ ✓
-*Implemented: Added `invalid_generation` benchmark module with `generate_invalid_low_temp` (0.1), `generate_invalid_medium_temp` (0.5), `generate_invalid_high_temp` (0.9), and `generate_invalid_from_rule`.*
+*Implemented: Added `invalid_generation` benchmark module with `generate_invalid_low_temp` (0.1), `generate_invalid_medium_temp` (0.5), `generate_invalid_high_temp` (0.9), and `generate_invalid_rule`.*
 
 ---
 
-## Lower Priority
+## Lower Priority (All Completed)
 
-### 13. Move `strip_comments` to Submodule
-Consider `ebnf_generator::preprocess::strip_comments` for better organization.
+### ~~13. Make `strip_comments` Non-Public~~ ✓
+*Implemented: `strip_comments` is now an internal helper function, removed from public API.*
 
-### 14. Move `arithmetic` Module to Examples
-The arithmetic validator is test-specific. Consider moving to `examples/` or feature-gating it.
+### ~~14. Move `arithmetic` Module Inside Tests~~ ✓
+*Implemented: The `arithmetic` module is now inside `#[cfg(test)] mod tests` with `pub(super)` visibility.*
 
-### 15. Add `Temperature` Newtype
-For self-documenting API:
+### ~~15. Add `Temperature` Newtype~~ ✓
+*Implemented: `Temperature` struct with clamping constructor, `Default` (0.5), `From<f64>`, and `value()` method. `generate_invalid()` and `generate_invalid_rule()` now take `Temperature` instead of `f64`.*
 
-```rust
-pub struct Temperature(f64);
-
-impl Temperature {
-    pub fn new(value: f64) -> Self {
-        Self(value.clamp(0.0, 1.0))
-    }
-}
-```
-
-### 16. Add Iterator API
-```rust
-pub fn iter(&mut self) -> GeneratorIter<'_, 'g, R> { ... }
-
-// Usage:
-generator.iter().take(100).collect::<Result<Vec<_>, _>>()
-```
+### ~~16. Add Iterator API~~ ✓
+*Implemented: `GeneratorIter` struct and `iter()` method for ergonomic iteration over generated strings.*
 
 ---
 
-## Priority Order
+## Summary
 
-1. ~~**Medium:** Items 2, 3, 5, 11, 12~~ ✓ (All completed)
-2. **Low:** Items 4, 6, 7, 13, 14, 15, 16
+All improvement items have been completed! The crate now has:
+- Clean API with builder pattern and ergonomic constructors
+- Bounded memory usage via LRU cache for regex patterns
+- Safety via depth limits in the arithmetic validator
+- Type-safe temperature parameter via newtype
+- Ergonomic iterator API for continuous generation
+- Comprehensive test coverage including error paths
