@@ -1326,6 +1326,9 @@ pub fn strip_comments(input: &str) -> String {
 pub mod arithmetic {
     use thiserror::Error;
 
+    /// Maximum recursion depth for the arithmetic parser to prevent stack overflow.
+    const MAX_PARSE_DEPTH: usize = 100;
+
     #[derive(Error, Debug, PartialEq)]
     pub enum ValidationError {
         #[error("unexpected character '{0}' at position {1}")]
@@ -1336,6 +1339,8 @@ pub mod arithmetic {
         ExpectedExpression(usize),
         #[error("trailing characters after position {0}")]
         TrailingChars(usize),
+        #[error("expression nesting too deep (max depth: {0})")]
+        TooDeep(usize),
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -1408,13 +1413,22 @@ pub mod arithmetic {
     struct Parser<'a> {
         lexer: Lexer<'a>,
         current: Token,
+        depth: usize,
     }
 
     impl<'a> Parser<'a> {
         fn new(input: &'a str) -> Result<Self, ValidationError> {
             let mut lexer = Lexer::new(input);
             let current = lexer.next_token()?;
-            Ok(Self { lexer, current })
+            Ok(Self { lexer, current, depth: 0 })
+        }
+
+        fn check_depth(&self) -> Result<(), ValidationError> {
+            if self.depth > MAX_PARSE_DEPTH {
+                Err(ValidationError::TooDeep(MAX_PARSE_DEPTH))
+            } else {
+                Ok(())
+            }
         }
 
         fn advance(&mut self) -> Result<(), ValidationError> {
@@ -1472,8 +1486,11 @@ pub mod arithmetic {
                     Ok(())
                 }
                 Token::LParen => {
+                    self.depth += 1;
+                    self.check_depth()?;
                     self.advance()?;
                     self.parse_expression()?;
+                    self.depth -= 1;
                     if self.current != Token::RParen {
                         return Err(ValidationError::ExpectedExpression(self.lexer.current_pos()));
                     }
@@ -1598,6 +1615,35 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         fn invalid_unbalanced_parens() {
             assert!(is_valid("(1+2").is_err());
             assert!(is_valid("1+2)").is_err());
+        }
+
+        #[test]
+        fn depth_limit_exceeded() {
+            // Create deeply nested expression that exceeds MAX_PARSE_DEPTH (100)
+            let mut expr = String::new();
+            for _ in 0..110 {
+                expr.push('(');
+            }
+            expr.push('1');
+            for _ in 0..110 {
+                expr.push(')');
+            }
+            let result = is_valid(&expr);
+            assert!(matches!(result, Err(ValidationError::TooDeep(_))));
+        }
+
+        #[test]
+        fn depth_limit_not_exceeded() {
+            // Create moderately nested expression under MAX_PARSE_DEPTH
+            let mut expr = String::new();
+            for _ in 0..50 {
+                expr.push('(');
+            }
+            expr.push('1');
+            for _ in 0..50 {
+                expr.push(')');
+            }
+            assert!(is_valid(&expr).is_ok());
         }
     }
 
