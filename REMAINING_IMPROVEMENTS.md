@@ -6,57 +6,30 @@ This document outlines remaining improvements identified during code review that
 
 ## Completed ✓
 
-The following high-priority items have been implemented:
+The following items have been implemented:
 
+**High Priority:**
 - ~~**Item 1:** Rename `get_random()` to `next_u64()`~~ ✓
 - ~~**Item 8:** Add crate-level documentation~~ ✓
 - ~~**Item 9:** Add examples to public methods~~ ✓
 - ~~**Item 10:** Document `ChaChaRng::from_seed()`~~ ✓
 
+**Medium Priority:**
+- ~~**Item 2:** Add Builder Pattern for Generator~~ ✓
+- ~~**Item 3:** Add `from_entropy()` Constructor~~ ✓
+- ~~**Item 5:** Add Config Validation~~ ✓
+- ~~**Item 11:** Add Missing Error Path Tests~~ ✓
+- ~~**Item 12:** Add Benchmark for Invalid Generation~~ ✓
+
 ---
 
 ## API Design Improvements
 
-### 2. Add Builder Pattern for Generator
-**File:** `src/lib.rs`
+### ~~2. Add Builder Pattern for Generator~~ ✓
+*Implemented: `Generator::builder()` with `GeneratorBuilder` supporting `seed()`, `max_depth()`, `max_repetitions()`, and `build()`.*
 
-Add a builder for ergonomic construction:
-
-```rust
-impl<'g> Generator<'g, ChaChaRng> {
-    pub fn builder(grammar: &'g Grammar) -> GeneratorBuilder<'g> {
-        GeneratorBuilder::new(grammar)
-    }
-}
-
-pub struct GeneratorBuilder<'g> {
-    grammar: &'g Grammar,
-    seed: Option<u64>,
-    config: GeneratorConfig,
-}
-
-impl<'g> GeneratorBuilder<'g> {
-    pub fn new(grammar: &'g Grammar) -> Self { ... }
-    pub fn seed(mut self, seed: u64) -> Self { ... }
-    pub fn max_depth(mut self, depth: usize) -> Self { ... }
-    pub fn max_repetitions(mut self, reps: usize) -> Self { ... }
-    pub fn build(self) -> Generator<'g, ChaChaRng> { ... }
-}
-```
-
-### 3. Add `from_entropy()` Constructor
-**File:** `src/lib.rs`
-
-Add non-deterministic generation option:
-
-```rust
-impl<'g> Generator<'g, ChaChaRng> {
-    pub fn from_entropy(grammar: &'g Grammar) -> Self {
-        use rand::RngCore;
-        Self::with_seed(grammar, rand::thread_rng().next_u64())
-    }
-}
-```
+### ~~3. Add `from_entropy()` Constructor~~ ✓
+*Implemented: `Generator::from_entropy()` uses `rand::random()` for system entropy.*
 
 ### 4. Rename `generate_invalid_from_rule` to `generate_invalid_rule`
 **File:** `src/lib.rs:325`
@@ -67,20 +40,8 @@ For consistency with `generate_rule()`.
 
 ## Robustness Improvements
 
-### 5. Add Config Validation
-**File:** `src/lib.rs:119`
-
-Validate configuration in `with_config()`:
-
-```rust
-pub fn with_config(grammar: &'g Grammar, rng: R, config: GeneratorConfig) -> Self {
-    assert!(config.max_depth > 0, "max_depth must be positive");
-    assert!(config.max_repetitions > 0, "max_repetitions must be positive");
-    // ... rest of constructor
-}
-```
-
-Or return `Result<Self, ConfigError>` for a non-panicking API.
+### ~~5. Add Config Validation~~ ✓
+*Implemented: `with_config()` now asserts `max_depth > 0` and `max_repetitions > 0`. Includes `#[should_panic]` tests.*
 
 ### 6. Add LRU Eviction to Regex Cache
 **File:** `src/lib.rs:102`
@@ -114,64 +75,11 @@ fn parse_expression(&mut self, depth: usize) -> Result<(), ValidationError> {
 
 ## Testing Improvements
 
-### 11. Add Missing Error Path Tests
-**File:** `src/lib.rs` (test module)
+### ~~11. Add Missing Error Path Tests~~ ✓
+*Implemented: Added tests for `invalid_regex_error`, `empty_grammar_error`, `max_depth_config_edge`, `unclosed_comment_handling`, `with_config_panics_on_zero_max_depth`, `with_config_panics_on_zero_max_repetitions`, and `invalid_from_unknown_rule_error`.*
 
-```rust
-#[test]
-fn invalid_regex_error() {
-    let grammar = ebnf::get_grammar(r#"test = #'[' ;"#).unwrap();
-    let mut generator = Generator::with_seed(&grammar, 42);
-    let result = generator.generate();
-    assert!(matches!(result, Err(GeneratorError::InvalidRegex(_))));
-}
-
-#[test]
-fn empty_grammar_error() {
-    let grammar = ebnf::Grammar { expressions: vec![] };
-    let mut generator = Generator::with_seed(&grammar, 42);
-    let result = generator.generate();
-    assert!(matches!(result, Err(GeneratorError::UnknownRule(_))));
-}
-
-#[test]
-fn max_depth_zero_config() {
-    let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
-    let config = GeneratorConfig { max_depth: 1, max_repetitions: 5 };
-    let mut gen = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
-    // Should succeed since "a" only needs depth 1
-    assert!(gen.generate().is_ok());
-}
-
-#[test]
-fn unclosed_comment_handling() {
-    let input = "(* unclosed comment\nrule = \"a\" ;";
-    let result = strip_comments(input);
-    // Should consume rest as comment
-    assert!(!result.contains("rule"));
-}
-```
-
-### 12. Add Benchmark for Invalid Generation
-**File:** `benches/benchmarks.rs`
-
-```rust
-#[divan::bench]
-fn generate_invalid_low_temp(bencher: Bencher) {
-    let grammar = ebnf::get_grammar(ARITHMETIC_GRAMMAR).unwrap();
-    bencher
-        .with_inputs(|| Generator::with_seed(&grammar, 42))
-        .bench_values(|mut g| black_box(g.generate_invalid(0.1).unwrap()));
-}
-
-#[divan::bench]
-fn generate_invalid_high_temp(bencher: Bencher) {
-    let grammar = ebnf::get_grammar(ARITHMETIC_GRAMMAR).unwrap();
-    bencher
-        .with_inputs(|| Generator::with_seed(&grammar, 42))
-        .bench_values(|mut g| black_box(g.generate_invalid(0.9).unwrap()));
-}
-```
+### ~~12. Add Benchmark for Invalid Generation~~ ✓
+*Implemented: Added `invalid_generation` benchmark module with `generate_invalid_low_temp` (0.1), `generate_invalid_medium_temp` (0.5), `generate_invalid_high_temp` (0.9), and `generate_invalid_from_rule`.*
 
 ---
 
@@ -208,5 +116,5 @@ generator.iter().take(100).collect::<Result<Vec<_>, _>>()
 
 ## Priority Order
 
-1. **Medium:** Items 2, 3, 5, 11, 12
+1. ~~**Medium:** Items 2, 3, 5, 11, 12~~ ✓ (All completed)
 2. **Low:** Items 4, 6, 7, 13, 14, 15, 16

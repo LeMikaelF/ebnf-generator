@@ -152,7 +152,7 @@ impl<'g> Generator<'g, ChaChaRng> {
     /// Create a generator with entropy from the system (non-deterministic).
     ///
     /// This is useful for production use cases where you want truly random
-    /// generation. For testing or reproducible scenarios, use [`with_seed`]
+    /// generation. For testing or reproducible scenarios, use [`Self::with_seed`]
     /// instead.
     ///
     /// # Examples
