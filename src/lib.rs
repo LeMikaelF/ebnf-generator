@@ -1229,28 +1229,14 @@ fn collect_alternatives(node: &Node) -> Vec<&Node> {
     alternatives
 }
 
-/// Strip comments from EBNF source.
+/// Strip comments from EBNF source (internal helper).
 /// Supports:
 /// - `(* ... *)` (ISO EBNF style, nestable)
 /// - `// ...` (C-style single line)
 ///
 /// Uses byte-based iteration for efficiency. Safe because all comment
 /// delimiters are ASCII, and we copy raw byte ranges from the input.
-///
-/// # Examples
-/// ```rust
-/// use ebnf_generator::strip_comments;
-///
-/// let input = r#"
-/// (* This is a block comment *)
-/// rule = "value" ; // line comment
-/// "#;
-/// let clean = strip_comments(input);
-/// assert!(clean.contains("rule"));
-/// assert!(!clean.contains("block comment"));
-/// assert!(!clean.contains("line comment"));
-/// ```
-pub fn strip_comments(input: &str) -> String {
+fn strip_comments(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     let len = bytes.len();

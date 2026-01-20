@@ -1,5 +1,5 @@
 use divan::{black_box, Bencher};
-use ebnf_generator::{arithmetic, strip_comments, ChaChaRng, Generator, GeneratorConfig};
+use ebnf_generator::{arithmetic, ChaChaRng, Generator, GeneratorConfig};
 
 fn main() {
     divan::main();
@@ -156,59 +156,6 @@ mod node_types {
         bencher
             .with_inputs(|| Generator::with_seed(&grammar, 42))
             .bench_values(|mut g| black_box(g.generate().unwrap()));
-    }
-}
-
-// ============================================================================
-// Preprocessor Benchmarks
-// ============================================================================
-
-mod preprocessor {
-    use super::*;
-
-    const SMALL_INPUT: &str = r#"
-(* A simple grammar *)
-rule = "a" ;  // line comment
-"#;
-
-    const LARGE_INPUT_WITH_COMMENTS: &str = r#"
-(* This is a comprehensive grammar for arithmetic expressions *)
-(* It supports basic operations: addition, subtraction, multiplication, division *)
-
-expression = term , { ( "+" | "-" ) , term } ;  // handles addition and subtraction
-term = factor , { ( "*" | "/" ) , factor } ;     // handles multiplication and division
-
-(* Factor handles unary minus for negative numbers *)
-factor = [ "-" ] , atom ;
-
-(* Atom is the base unit: either a number or a parenthesized expression *)
-atom = number | "(" , expression , ")" ;
-
-// Number is one or more digits
-number = digit , { digit } ;
-
-(* The ten decimal digits *)
-digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
-
-(* Additional rules for extended functionality *)
-// These could be used for more complex expressions
-whitespace = " " | "\t" | "\n" ;  // various whitespace characters
-
-(* Nested comment test (* inner comment *) back to outer *)
-identifier = letter , { letter | digit | "_" } ;  // variable names
-letter = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j"
-       | "k" | "l" | "m" | "n" | "o" | "p" | "q" | "r" | "s" | "t"
-       | "u" | "v" | "w" | "x" | "y" | "z" ;  // lowercase letters only
-"#;
-
-    #[divan::bench]
-    fn strip_comments_small(bencher: Bencher) {
-        bencher.bench(|| black_box(strip_comments(SMALL_INPUT)));
-    }
-
-    #[divan::bench]
-    fn strip_comments_large(bencher: Bencher) {
-        bencher.bench(|| black_box(strip_comments(LARGE_INPUT_WITH_COMMENTS)));
     }
 }
 
