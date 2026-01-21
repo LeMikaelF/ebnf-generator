@@ -133,3 +133,73 @@ Edit the `FAULT_PROB_*` constants at the top of `src/lib.rs`
 
 ### Testing with a new grammar
 Add to `mod integration_tests` with appropriate validator
+
+## Working with Complex Grammars (e.g., SQLite)
+
+The `sqlite_grammar.ebnf` file demonstrates patterns for handling complex, recursive grammars.
+
+### Key Lessons for Recursive Grammars
+
+1. **Avoid direct recursion in subqueries**: When adding subquery support (e.g., `SELECT * FROM (SELECT ...)`), don't reference the full `select` rule directly. Create a simpler non-recursive variant:
+   ```ebnf
+   (* Bad - causes infinite depth *)
+   from_source ::= LP select RP ;
+
+   (* Good - use a non-recursive variant *)
+   from_source ::= LP simple_select RP ;
+   simple_select ::= SELECT _ STAR _ FROM _ nm ;
+   ```
+
+2. **CTE (WITH clause) recursion**: CTEs are particularly prone to deep nesting. The `wqitem` rule should use a simplified select that doesn't allow nested WITH clauses:
+   ```ebnf
+   wqitem ::= nm _ wqas LP cte_select RP ;
+   cte_select ::= cte_oneselect ;  (* No nested WITH *)
+   ```
+
+3. **Use terminals/literals at deep levels**: At positions that might be generated at deep depths, prefer using terminal literals directly instead of rules that might produce empty content:
+   ```ebnf
+   (* Safe - literal always produces content *)
+   simple_select ::= VALUES _ LP INTEGER RP ;
+
+   (* Risky - rule might produce empty at depth *)
+   simple_select ::= VALUES _ LP atom RP ;
+   ```
+
+4. **Separate rules for different contexts**: Create context-specific variants to control recursion:
+   - `select` - Full select with all features (top-level only)
+   - `simple_select` - Non-recursive for subqueries
+   - `cte_select` - For CTE bodies (no nested WITH)
+   - `values_expr` - Simple expressions for VALUES rows
+
+### SQLite Grammar Validation Tests
+
+The `tests/sqlite_validation.rs` file validates generated SQL against rusqlite. It distinguishes between:
+- **Syntax errors** - Grammar issues (test failures)
+- **Semantic errors** - Valid syntax but invalid semantics (acceptable)
+
+Semantic errors to allow:
+- "ambiguous column" - Multiple tables with same column name
+- "no such table/column" - Reference to undefined table/column
+- "all VALUES must have the same number of terms" - Column count mismatch
+- "duplicate WITH table name" - Same CTE name used twice
+- "circular reference" - CTE referencing itself without RECURSIVE
+
+### Adding New SQL Features
+
+1. Identify the grammar rules that need modification
+2. Check if the feature introduces recursion (subqueries, CTEs, etc.)
+3. If recursive, create non-recursive variants for nested contexts
+4. Run `cargo test test_select_validity` after each change
+5. Target 100% syntax validity rate
+
+### Debugging Grammar Issues
+
+Use `test_single_select_debug` to print generated SQL and validation results:
+```
+cargo test test_single_select_debug -- --nocapture
+```
+
+Common issues:
+- Empty content at deep depth → Use terminal literals instead of rules
+- `near ")" syntax error` → Something is producing empty parentheses
+- `near "FROM" syntax error` → Missing columns/expressions before FROM

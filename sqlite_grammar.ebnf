@@ -268,23 +268,50 @@ cmd ::= DROP _ VIEW _ [ IF _ EXISTS _ ] fullname ;
 cmd ::= select ;
 
 (* SELECT Statement *)
-select ::= oneselect [ _ compound_tail ] [ _ orderby_opt ] [ _ limit_opt ] ;
+select ::= [ with _ ] oneselect [ _ compound_tail ] [ _ orderby_opt ] [ _ limit_opt ] ;
 compound_tail ::= compound_op _ oneselect ;
 compound_op ::= ( UNION [ _ ALL ] ) | ( EXCEPT ) | ( INTERSECT ) ;
 oneselect ::= values ;
 oneselect ::= SELECT _ [ distinct _ ] selcollist _ from [ _ where_opt ] [ _ groupby_opt ] ;
-values ::= VALUES _ LP nexprlist RP ;
+values ::= VALUES _ values_row { COMMA _ values_row } ;
+values_row ::= LP values_exprlist RP ;
+values_exprlist ::= values_expr { COMMA _ values_expr } ;
+values_expr ::= simple_atom [ _ binop _ simple_atom ] ;
+values_expr ::= MINUS simple_atom ;
+values_expr ::= funcname LP simple_atom RP ;
+values_expr ::= "count" LP STAR RP ;
+simple_atom ::= NULL | INTEGER | FLOAT | BLOB | string_literal | identifier | VARIABLE ;
 distinct ::= DISTINCT | ALL ;
 selcollist ::= selcolitem { COMMA _ selcolitem } ;
 selcolitem ::= select_expr [ _ AS _ nm ] ;
 selcolitem ::= STAR ;
 (* Select expressions - simpler than general expressions to avoid aggregates in wrong places *)
 select_expr ::= atom ;
+select_expr ::= qualified_col ;
 select_expr ::= funcname LP atom RP ;
 select_expr ::= "count" LP STAR RP ;
-from ::= FROM _ nm [ _ AS _ nm ] [ _ join_clause ] ;
-join_clause ::= joinop _ nm [ _ AS _ nm ] _ ON _ INTEGER _ EQ _ INTEGER ;
-joinop ::= ( JOIN ) | ( INNER _ JOIN ) | ( LEFT _ JOIN ) | ( CROSS _ JOIN ) ;
+from ::= FROM _ from_source [ _ AS _ nm ] [ _ join_clause ] ;
+from_source ::= nm ;
+from_source ::= LP simple_select RP ;
+
+(* Simple SELECT for subqueries - non-recursive to prevent infinite depth *)
+simple_select ::= SELECT _ [ distinct _ ] simple_selcollist _ simple_from [ _ simple_where_opt ] [ _ limit_opt ] ;
+simple_select ::= VALUES _ LP INTEGER RP ;
+simple_selcollist ::= STAR ;
+simple_selcollist ::= INTEGER [ _ AS _ nm ] ;
+simple_selcollist ::= identifier [ _ AS _ nm ] ;
+simple_from ::= FROM _ nm [ _ AS _ nm ] ;
+simple_where_opt ::= WHERE _ simple_where_cond ;
+simple_where_cond ::= atom [ _ binop _ atom ] ;
+simple_where_cond ::= atom _ IS _ [ NOT _ ] NULL ;
+simple_where_cond ::= atom _ LIKE_KW _ atom ;
+simple_where_cond ::= atom _ BETWEEN _ atom _ AND _ atom ;
+simple_where_cond ::= atom _ IN _ LP atom_list RP ;
+simple_where_cond ::= atom _ NOT _ IN _ LP atom_list RP ;
+join_clause ::= join_with_on | join_natural ;
+join_with_on ::= standard_joinop _ nm [ _ AS _ nm ] _ ON _ INTEGER _ EQ _ INTEGER ;
+join_natural ::= NATURAL _ JOIN _ nm [ _ AS _ nm ] ;
+standard_joinop ::= ( JOIN ) | ( INNER _ JOIN ) | ( LEFT _ JOIN ) | ( CROSS _ JOIN ) ;
 fullname ::= nm ;
 xfullname ::= nm [ _ AS _ nm ] ;
 indexed_by ::= INDEXED _ BY _ nm ;
@@ -305,6 +332,13 @@ where_cond ::= atom [ _ binop _ atom ] ;
 where_cond ::= atom _ IS _ [ NOT _ ] NULL ;
 where_cond ::= atom _ LIKE_KW _ atom ;
 where_cond ::= atom _ BETWEEN _ atom _ AND _ atom ;
+where_cond ::= atom _ IN _ LP simple_select RP ;
+where_cond ::= atom _ NOT _ IN _ LP simple_select RP ;
+where_cond ::= EXISTS _ LP simple_select RP ;
+where_cond ::= NOT _ EXISTS _ LP simple_select RP ;
+where_cond ::= atom _ IN _ LP atom_list RP ;
+where_cond ::= atom _ NOT _ IN _ LP atom_list RP ;
+atom_list ::= atom { COMMA _ atom } ;
 where_opt_ret ::= WHERE _ expr [ _ RETURNING _ selcollist ] ;
 where_opt_ret ::= RETURNING _ selcollist ;
 cmd ::= [ with _ ] UPDATE _ [ orconf _ ] xfullname [ _ indexed_opt ] _ SET _ setlist [ _ from ] [ _ where_opt_ret ] [ _ orderby_opt ] [ _ limit_opt ] ;
@@ -328,8 +362,9 @@ idlist_opt ::= LP idlist RP ;
 idlist ::= nm { COMMA _ nm } ;
 
 (* Expressions - simplified to avoid deep recursion *)
-(* Atomic values that never recurse - removed qualified_name due to depth issues *)
+(* Atomic values that never recurse *)
 atom ::= NULL | INTEGER | FLOAT | BLOB | string_literal | identifier | VARIABLE ;
+qualified_col ::= identifier DOT identifier ;
 
 (* SQLite aggregate/scalar functions *)
 funcname ::= "sum" | "avg" | "min" | "max" | "abs" | "length" | "upper" | "lower" | "coalesce" | "ifnull" | "nullif" | "typeof" | "total" | "group_concat" ;
@@ -347,6 +382,9 @@ expr ::= funcname LP RP ;
 expr ::= funcname LP atom RP ;
 expr ::= "count" LP STAR RP ;
 expr ::= "count" LP atom RP ;
+expr ::= LP simple_select RP ;
+expr ::= atom _ IN _ LP atom_list RP ;
+expr ::= atom _ NOT _ IN _ LP atom_list RP ;
 
 (* Binary operators *)
 binop ::= PLUS | MINUS | STAR | SLASH | REM | CONCAT ;
@@ -418,7 +456,19 @@ anyitem ::= ( LP anylist RP ) | ( ANY ) ;
 (* Common Table Expressions *)
 with ::= WITH _ [ RECURSIVE _ ] wqlist ;
 wqas ::= AS _ [ [ NOT _ ] MATERIALIZED _ ] ;
-wqitem ::= nm [ _ cte_collist ] _ wqas LP select RP ;
+wqitem ::= nm [ _ cte_collist ] _ wqas LP cte_select RP ;
+
+(* CTE body - NO nested WITH to prevent deep recursion *)
+cte_select ::= cte_oneselect [ _ compound_tail ] [ _ orderby_opt ] [ _ limit_opt ] ;
+cte_oneselect ::= VALUES _ LP INTEGER RP ;
+cte_oneselect ::= SELECT _ cte_selcollist _ cte_from [ _ cte_where_opt ] [ _ groupby_opt ] ;
+cte_selcollist ::= STAR ;
+cte_selcollist ::= INTEGER ;
+cte_selcollist ::= identifier ;
+cte_selcollist ::= identifier _ AS _ nm ;
+cte_from ::= FROM _ nm [ _ AS _ nm ] [ _ join_clause ] ;
+cte_from ::= FROM _ LP VALUES _ LP INTEGER RP RP [ _ AS _ nm ] ;
+cte_where_opt ::= WHERE _ INTEGER _ EQ _ INTEGER ;
 cte_collist ::= LP nm { COMMA _ nm } RP ;
 wqlist ::= wqitem { COMMA _ wqitem } ;
 windowdefn_list ::= windowdefn { COMMA _ windowdefn } ;

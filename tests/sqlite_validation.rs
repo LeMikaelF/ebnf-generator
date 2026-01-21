@@ -43,6 +43,10 @@ fn validate_sql(conn: &Connection, sql: &str) -> Result<(), String> {
                 || err_str.contains("aggregate functions are not allowed")
                 || err_str.contains("does not match any column")
                 || err_str.contains("NATURAL join may not have")
+                || err_str.contains("all VALUES must have the same number of terms")
+                || err_str.contains("duplicate WITH table name")
+                || err_str.contains("values for")  // CTE column count mismatch
+                || err_str.contains("circular reference")  // CTE referencing itself without RECURSIVE
             {
                 Ok(()) // Semantic error - syntax is valid
             } else {
