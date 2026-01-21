@@ -484,12 +484,13 @@ drop_stmt = DROP_ , __ , ( INDEX_ | TABLE_ | TRIGGER_ | VIEW_ ) , __ ,
 expr = expr_recursive ;
 
 (* expr_recursive: SQLiteParser.g4 lines 275-282
-   TODO: Recursion - function calls, CAST, CASE all contain expr *)
+   TODO: Recursion - function calls, CAST, CASE all contain expr
+   NOTE: Explicit grouping added to fix EBNF parsing of [ A | B ] *)
 expr_recursive =
-      function_name , _ , OPEN_PAR , _ , [ ( [ DISTINCT_ , __ ] , expr , { _ , COMMA , _ , expr } , [ __ , order_clause ] ) | STAR ] , _ , CLOSE_PAR , [ __ , percentile_clause ] , [ __ , filter_clause ] , [ __ , over_clause ]
-    | OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR
-    | CAST_ , _ , OPEN_PAR , _ , expr , __ , AS_ , __ , type_name , _ , CLOSE_PAR
-    | CASE_ , [ __ , expr ] , __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr , { __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr } , [ __ , ELSE_ , __ , expr ] , __ , END_
+      ( function_name , _ , OPEN_PAR , _ , [ ( ( [ DISTINCT_ , __ ] , expr , { _ , COMMA , _ , expr } , [ __ , order_clause ] ) | STAR ) ] , _ , CLOSE_PAR , [ __ , percentile_clause ] , [ __ , filter_clause ] , [ __ , over_clause ] )
+    | ( OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR )
+    | ( CAST_ , _ , OPEN_PAR , _ , expr , __ , AS_ , __ , type_name , _ , CLOSE_PAR )
+    | ( CASE_ , [ __ , expr ] , __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr , { __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr } , [ __ , ELSE_ , __ , expr ] , __ , END_ )
     | expr_or ;
 
 (* expr_or: SQLiteParser.g4 lines 284-286 *)
@@ -877,8 +878,9 @@ fallback =
 (* name: SQLiteParser.g4 lines 768-770 *)
 name = any_name ;
 
-(* function_name: SQLiteParser.g4 lines 772-774 *)
-function_name = any_name_excluding_raise ;
+(* function_name: SQLiteParser.g4 lines 772-774
+   NOTE: Restricted to IDENTIFIER only to avoid invalid SQL like ''() or INDEXED() *)
+function_name = IDENTIFIER ;
 
 (* schema_name: SQLiteParser.g4 lines 776-778 *)
 schema_name = any_name ;
