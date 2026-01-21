@@ -23,10 +23,9 @@
    EBNF requires explicit whitespace handling.
    ============================================================================ *)
 
-(* Whitespace helpers - using literal space for simplicity *)
-ws = " " ;
-_ = { ws } ;
-__ = ws , _ ;
+(* Whitespace helpers *)
+_ = [ " " ] ;
+__ = " " ;
 
 (* ============================================================================
    FRAGMENT HELPERS
