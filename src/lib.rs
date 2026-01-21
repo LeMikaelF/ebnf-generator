@@ -171,12 +171,23 @@ pub struct GeneratorConfig {
     /// Each attempt uses a different RNG state, which may allow generation to succeed
     /// for grammars that sometimes exceed depth limits.
     pub max_generation_attempts: usize,
-    /// Depth at which to start reducing expansion probability (default: 50, which is 10% of max_depth).
+}
+
+impl GeneratorConfig {
+    /// Depth at which to start reducing expansion probability (10% of max_depth).
     /// After this depth, optional and repeat nodes expand with decreasing probability.
-    pub backpressure_start: usize,
-    /// Depth at which to stop expanding optional/repeat entirely (default: 100, which is 20% of max_depth).
+    #[inline]
+    pub fn backpressure_start(&self) -> usize {
+        self.max_depth / 10
+    }
+
+    /// Depth at which to stop expanding optional/repeat entirely (20% of max_depth).
     /// After this depth, optional nodes always skip and repeat nodes always produce zero iterations.
-    pub backpressure_cutoff: usize,
+    #[inline]
+    pub fn backpressure_cutoff(&self) -> usize {
+        let start = self.backpressure_start();
+        (self.max_depth / 5).max(start + 1) // Ensure cutoff > start
+    }
 }
 
 impl Default for GeneratorConfig {
@@ -185,8 +196,6 @@ impl Default for GeneratorConfig {
             max_depth: 500,
             max_repetitions: 5,
             max_generation_attempts: 10,
-            backpressure_start: 50,   // 10% of max_depth
-            backpressure_cutoff: 100, // 20% of max_depth
         }
     }
 }
@@ -201,15 +210,11 @@ impl GeneratorConfig {
     /// - `max_depth`: 1000
     /// - `max_repetitions`: 10
     /// - `max_generation_attempts`: 20
-    /// - `backpressure_start`: 100 (10% of max_depth)
-    /// - `backpressure_cutoff`: 200 (20% of max_depth)
     pub fn fuzzing() -> Self {
         Self {
             max_depth: 1000,
             max_repetitions: 10,
             max_generation_attempts: 20,
-            backpressure_start: 100,  // 10% of max_depth
-            backpressure_cutoff: 200, // 20% of max_depth
         }
     }
 
@@ -235,15 +240,11 @@ impl GeneratorConfig {
     /// - `max_depth`: 100
     /// - `max_repetitions`: 2
     /// - `max_generation_attempts`: 5
-    /// - `backpressure_start`: 10 (10% of max_depth)
-    /// - `backpressure_cutoff`: 20 (20% of max_depth)
     pub fn quick() -> Self {
         Self {
             max_depth: 100,
             max_repetitions: 2,
             max_generation_attempts: 5,
-            backpressure_start: 10,  // 10% of max_depth
-            backpressure_cutoff: 20, // 20% of max_depth
         }
     }
 }
@@ -627,30 +628,6 @@ impl<'g> GeneratorBuilder<'g> {
         self
     }
 
-    /// Set the depth at which to start reducing expansion probability (default: 50).
-    ///
-    /// After this depth, optional and repeat nodes expand with decreasing probability
-    /// until `backpressure_cutoff` is reached.
-    ///
-    /// # Panics
-    /// Panics on `build()` if `backpressure_start` >= `backpressure_cutoff`.
-    pub fn backpressure_start(mut self, depth: usize) -> Self {
-        self.config.backpressure_start = depth;
-        self
-    }
-
-    /// Set the depth at which to stop expanding optional/repeat entirely (default: 100).
-    ///
-    /// After this depth, optional nodes always skip and repeat nodes always produce
-    /// zero iterations.
-    ///
-    /// # Panics
-    /// Panics on `build()` if `backpressure_cutoff` <= `backpressure_start`.
-    pub fn backpressure_cutoff(mut self, depth: usize) -> Self {
-        self.config.backpressure_cutoff = depth;
-        self
-    }
-
     /// Build the generator with the configured options.
     ///
     /// # Panics
@@ -670,18 +647,11 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     /// Create a generator with custom configuration.
     ///
     /// # Panics
-    /// Panics if `max_depth`, `max_repetitions`, or `max_generation_attempts` is zero,
-    /// or if `backpressure_start` >= `backpressure_cutoff`.
+    /// Panics if `max_depth`, `max_repetitions`, or `max_generation_attempts` is zero.
     pub fn with_config(grammar: &'g Grammar, rng: R, config: GeneratorConfig) -> Self {
         assert!(config.max_depth > 0, "max_depth must be positive");
         assert!(config.max_repetitions > 0, "max_repetitions must be positive");
         assert!(config.max_generation_attempts > 0, "max_generation_attempts must be positive");
-        assert!(
-            config.backpressure_start < config.backpressure_cutoff,
-            "backpressure_start ({}) must be less than backpressure_cutoff ({})",
-            config.backpressure_start,
-            config.backpressure_cutoff
-        );
 
         let rules = grammar
             .expressions
@@ -802,8 +772,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
 
                     // When approaching depth limit, prefer shallow alternatives (no rule references)
                     // to avoid infinite recursion. Use backpressure thresholds for consistency.
-                    let prefer_shallow_threshold = self.config.backpressure_start;
-                    let force_shallow_threshold = self.config.backpressure_cutoff;
+                    let prefer_shallow_threshold = self.config.backpressure_start();
+                    let force_shallow_threshold = self.config.backpressure_cutoff();
 
                     let chosen = if depth >= force_shallow_threshold {
                         // Must use shallow alternative if available
@@ -909,8 +879,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     /// Start reducing after `backpressure_start`, stop entirely after `backpressure_cutoff`.
     #[inline]
     fn expansion_probability(&self, depth: usize) -> f64 {
-        let start = self.config.backpressure_start;
-        let cutoff = self.config.backpressure_cutoff;
+        let start = self.config.backpressure_start();
+        let cutoff = self.config.backpressure_cutoff();
         if depth > cutoff {
             0.0
         } else if depth > start {
@@ -2249,8 +2219,6 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 max_depth: 5,
                 max_repetitions: 5,
                 max_generation_attempts: 10,
-                backpressure_start: 1,
-                backpressure_cutoff: 3,
             };
             let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
             let result = generator.generate();
@@ -2279,15 +2247,12 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
         #[test]
         fn max_depth_config_edge() {
-            // Test depth=1 works for simple non-recursive grammar
-            // With depth=1, we need backpressure to kick in late enough to allow at least one expansion
+            // Test low depth works for simple non-recursive grammar
             let grammar = ebnf::get_grammar(r#"test = "hello" ;"#).unwrap();
             let config = GeneratorConfig {
                 max_depth: 10,
                 max_repetitions: 1,
                 max_generation_attempts: 10,
-                backpressure_start: 5,
-                backpressure_cutoff: 8,
             };
             let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
             let result = generator.generate();
@@ -2302,8 +2267,6 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 max_depth: 0,
                 max_repetitions: 5,
                 max_generation_attempts: 10,
-                backpressure_start: 50,
-                backpressure_cutoff: 100,
             };
             Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
         }
@@ -2316,8 +2279,6 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 max_depth: 500,
                 max_repetitions: 0,
                 max_generation_attempts: 10,
-                backpressure_start: 50,
-                backpressure_cutoff: 100,
             };
             Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
         }
@@ -2330,24 +2291,39 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 max_depth: 500,
                 max_repetitions: 5,
                 max_generation_attempts: 0,
-                backpressure_start: 50,
-                backpressure_cutoff: 100,
             };
             Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
         }
 
         #[test]
-        #[should_panic(expected = "backpressure_start")]
-        fn with_config_panics_on_invalid_backpressure() {
-            let grammar = ebnf::get_grammar(r#"test = "a" ;"#).unwrap();
+        fn computed_backpressure_values() {
+            // Test that backpressure is computed as 10% and 20% of max_depth
             let config = GeneratorConfig {
                 max_depth: 500,
                 max_repetitions: 5,
                 max_generation_attempts: 10,
-                backpressure_start: 100,  // >= cutoff
-                backpressure_cutoff: 50,
             };
-            Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
+            assert_eq!(config.backpressure_start(), 50);   // 10% of 500
+            assert_eq!(config.backpressure_cutoff(), 100); // 20% of 500
+
+            // Test with different max_depth
+            let config = GeneratorConfig {
+                max_depth: 1000,
+                max_repetitions: 10,
+                max_generation_attempts: 20,
+            };
+            assert_eq!(config.backpressure_start(), 100);  // 10% of 1000
+            assert_eq!(config.backpressure_cutoff(), 200); // 20% of 1000
+
+            // Test edge case: max_depth=1 still produces valid values (cutoff > start)
+            let config = GeneratorConfig {
+                max_depth: 1,
+                max_repetitions: 1,
+                max_generation_attempts: 1,
+            };
+            assert_eq!(config.backpressure_start(), 0);    // 1/10 = 0
+            assert_eq!(config.backpressure_cutoff(), 1);   // max(1/5, 0+1) = 1
+            assert!(config.backpressure_cutoff() > config.backpressure_start());
         }
 
         #[test]
@@ -2650,8 +2626,6 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
                 max_depth: 50,
                 max_repetitions: max_rep,
                 max_generation_attempts: 10,
-                backpressure_start: 10,
-                backpressure_cutoff: 20,
             };
             let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(seed), config);
             let result = generator.generate().unwrap();

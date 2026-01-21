@@ -65,8 +65,6 @@ fn test_select_validity() {
         max_depth: 50,
         max_repetitions: 2,
         max_generation_attempts: 10,
-        backpressure_start: 20,
-        backpressure_cutoff: 40,
     };
 
     let mut valid_count = 0;
@@ -122,8 +120,6 @@ fn test_expr_debug() {
         max_depth: 15,
         max_repetitions: 2,
         max_generation_attempts: 10,
-        backpressure_start: 5,
-        backpressure_cutoff: 10,
     };
 
     // Generate expressions to see what's being produced
@@ -222,8 +218,6 @@ fn test_expr_debug() {
         max_depth: 50,
         max_repetitions: 2,
         max_generation_attempts: 10,
-        backpressure_start: 20,
-        backpressure_cutoff: 40,
     };
     for seed in 0..10 {
         let mut generator = Generator::with_config(&grammar, ebnf_generator::ChaChaRng::from_seed(seed), deep_config.clone());
@@ -248,8 +242,6 @@ fn test_single_select_debug() {
         max_depth: 50,
         max_repetitions: 2,
         max_generation_attempts: 10,
-        backpressure_start: 20,
-        backpressure_cutoff: 40,
     };
 
     // Generate a few statements and print them for debugging
