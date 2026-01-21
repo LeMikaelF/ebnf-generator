@@ -233,7 +233,7 @@ WITHOUT_ = #'[Ww][Ii][Tt][Hh][Oo][Uu][Tt]' ;
    Supports quoted forms and unquoted identifiers.
    Note: Simplified to avoid double-quote escaping issues in EBNF.
    TODO: Unicode ranges \u007F-\uFFFF may not be fully supported by rand_regex *)
-IDENTIFIER = ( "`" , #'[A-Za-z_][A-Za-z_0-9]*' , "`" )
+IDENTIFIER = ( '"' , #'[A-Za-z_][A-Za-z_0-9]*' , '"' )
            | ( "[" , #'[A-Za-z_][A-Za-z_0-9]*' , "]" )
            | #'[A-Za-z_][A-Za-z_0-9]*' ;
 
@@ -461,13 +461,16 @@ with_clause = WITH_ , __ , [ RECURSIVE_ , __ ] , common_table_expression , { _ ,
    TODO: Recursion - contains select_stmt which may reference the CTE *)
 common_table_expression = cte_table_name , __ , AS_ , __ , [ ( NOT_ | ) , __ , MATERIALIZED_ , __ ] , OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR ;
 
-(* cte_table_name: SQLiteParser.g4 lines 217-219 *)
-cte_table_name = preset_cte_name , [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] ;
+(* cte_table_name: SQLiteParser.g4 lines 217-219
+   NOTE: Uses preset_column_name to avoid reserved keywords like RAISE in CTE column lists *)
+cte_table_name = preset_cte_name , [ _ , OPEN_PAR , _ , preset_column_name , { _ , COMMA , _ , preset_column_name } , _ , CLOSE_PAR ] ;
 
 (* delete_stmt: SQLiteParser.g4 lines 222-224
-   TODO: Recursion - expr can contain subqueries *)
+   TODO: Recursion - expr can contain subqueries
+   NOTE: ORDER BY and LIMIT removed - requires SQLITE_ENABLE_UPDATE_DELETE_LIMIT compile option
+         which is not enabled in most SQLite builds *)
 delete_stmt = [ with_clause , __ ] , DELETE_ , __ , FROM_ , __ , qualified_table_name ,
-    [ __ , WHERE_ , __ , expr ] , [ __ , returning_clause ] , [ __ , order_clause ] , [ __ , limit_clause ] ;
+    [ __ , WHERE_ , __ , expr ] , [ __ , returning_clause ] ;
 
 (* detach_stmt: SQLiteParser.g4 lines 226-228 *)
 detach_stmt = DETACH_ , __ , [ DATABASE_ , __ ] , schema_name ;
@@ -602,7 +605,7 @@ insert_stmt = [ with_clause , __ ] , (
     | INSERT_ , __ , OR_ , __ , ( REPLACE_ | ROLLBACK_ | ABORT_ | FAIL_ | IGNORE_ )
 ) , __ , INTO_ , __ , [ schema_name , _ , DOT , _ ] , table_name , [ __ , AS_ , __ , table_alias ] ,
     [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] , __ ,
-    ( select_stmt , { __ , upsert_clause } | DEFAULT_ , __ , VALUES_ ) , [ __ , returning_clause ] ;
+    ( ( select_stmt , { __ , upsert_clause } ) | ( DEFAULT_ , __ , VALUES_ ) ) , [ __ , returning_clause ] ;
 
 (* returning_clause: SQLiteParser.g4 lines 394-398
    NOTE: Fixed AS clause whitespace to require space before AS *)
@@ -697,18 +700,21 @@ compound_operator =
     | EXCEPT_ ;
 
 (* update_stmt: SQLiteParser.g4 lines 485-492
-   TODO: Recursion - expr and join_clause can contain subqueries *)
+   TODO: Recursion - expr and join_clause can contain subqueries
+   NOTE: ORDER BY and LIMIT removed - requires SQLITE_ENABLE_UPDATE_DELETE_LIMIT compile option
+         which is not enabled in most SQLite builds *)
 update_stmt = [ with_clause , __ ] , UPDATE_ , __ , [ OR_ , __ , ( ROLLBACK_ | ABORT_ | REPLACE_ | FAIL_ | IGNORE_ ) , __ ] ,
     qualified_table_name , __ , SET_ , __ , ( column_name | column_name_list ) , _ , ASSIGN , _ , expr ,
     { _ , COMMA , _ , ( column_name | column_name_list ) , _ , ASSIGN , _ , expr } ,
     [ __ , FROM_ , __ , join_clause ] , [ __ , WHERE_ , __ , expr ] ,
-    [ __ , returning_clause ] , [ __ , order_clause ] , [ __ , limit_clause ] ;
+    [ __ , returning_clause ] ;
 
 (* column_name_list: SQLiteParser.g4 lines 494-496 *)
 column_name_list = OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ;
 
-(* qualified_table_name: SQLiteParser.g4 lines 498-503 *)
-qualified_table_name = [ schema_name , _ , DOT , _ ] , table_name , [ __ , AS_ , __ , alias ] ,
+(* qualified_table_name: SQLiteParser.g4 lines 498-503
+   NOTE: Uses safe identifiers to avoid reserved keywords like UNION as table names *)
+qualified_table_name = [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , [ __ , AS_ , __ , table_alias_safe ] ,
     [ __ , ( ( INDEXED_ , __ , BY_ , __ , index_name ) | ( NOT_ , __ , INDEXED_ ) ) ] ;
 
 (* vacuum_stmt: SQLiteParser.g4 lines 505-507 *)
