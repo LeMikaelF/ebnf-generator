@@ -42,6 +42,14 @@ struct Args {
     #[arg(long)]
     max_attempts: Option<usize>,
 
+    /// Depth at which to start reducing expansion probability
+    #[arg(long)]
+    backpressure_start: Option<usize>,
+
+    /// Depth at which to stop expanding optional/repeat entirely
+    #[arg(long)]
+    backpressure_cutoff: Option<usize>,
+
     /// Output separator between generated strings
     #[arg(long, default_value = "\n")]
     separator: String,
@@ -96,6 +104,12 @@ fn run(args: Args) -> Result<(), String> {
     if let Some(attempts) = args.max_attempts {
         config.max_generation_attempts = attempts;
     }
+    if let Some(start) = args.backpressure_start {
+        config.backpressure_start = start;
+    }
+    if let Some(cutoff) = args.backpressure_cutoff {
+        config.backpressure_cutoff = cutoff;
+    }
 
     // Parse temperature for invalid generation
     let temperature = match &args.invalid {
@@ -114,6 +128,8 @@ fn run(args: Args) -> Result<(), String> {
                 .max_depth(config.max_depth)
                 .max_repetitions(config.max_repetitions)
                 .max_generation_attempts(config.max_generation_attempts)
+                .backpressure_start(config.backpressure_start)
+                .backpressure_cutoff(config.backpressure_cutoff)
                 .build()
         }
         None => {
@@ -121,6 +137,8 @@ fn run(args: Args) -> Result<(), String> {
                 .max_depth(config.max_depth)
                 .max_repetitions(config.max_repetitions)
                 .max_generation_attempts(config.max_generation_attempts)
+                .backpressure_start(config.backpressure_start)
+                .backpressure_cutoff(config.backpressure_cutoff)
                 .build()
         }
     };
