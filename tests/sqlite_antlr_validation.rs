@@ -74,6 +74,7 @@ fn validate_sql(conn: &Connection, sql: &str) -> Result<(), String> {
                 || err_str.contains("GROUP BY clause")  // GROUP BY errors
                 || err_str.contains("cannot join using column")  // Column doesn't exist for USING
                 || err_str.contains("row value misused")  // Row values in scalar contexts
+                || err_str.contains("ORDER BY term out of range")  // ORDER BY column index doesn't exist
             {
                 Ok(()) // Semantic error - syntax is valid
             } else {
@@ -146,10 +147,8 @@ fn test_select_stmt_validity() {
     println!("Invalid: {}", invalid_count);
     println!("Success rate: {:.1}%", (valid_count as f64 / 1000.0) * 100.0);
 
-    // NOTE: This grammar may have recursion issues causing some failures.
-    // The plan explicitly allows test failures due to recursion.
-    // Uncomment the assert below to enforce 100% validity:
-    // assert_eq!(invalid_count, 0, "Generated {} syntactically invalid SQL statements", invalid_count);
+    // All generated SQL should be syntactically valid
+    assert_eq!(invalid_count, 0, "Generated {} syntactically invalid SQL statements", invalid_count);
 }
 
 #[test]
