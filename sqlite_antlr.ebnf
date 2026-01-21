@@ -250,8 +250,9 @@ BIND_PARAMETER = ( "?" , { DIGIT } )
 (* STRING_LITERAL: SQLiteLexer.g4 line 232 *)
 STRING_LITERAL = "'" , { #"[^']" | "''" } , "'" ;
 
-(* BLOB_LITERAL: SQLiteLexer.g4 line 234 *)
-BLOB_LITERAL = #'[Xx]' , STRING_LITERAL ;
+(* BLOB_LITERAL: SQLiteLexer.g4 line 234
+   NOTE: Uses hex characters only, not arbitrary string content *)
+BLOB_LITERAL = #'[Xx]' , "'" , { HEX_DIGIT , HEX_DIGIT } , "'" ;
 
 (* ============================================================================
    MODULE ARGUMENT TOKENS (SQLiteParser.g4 lines 580-592)
@@ -460,7 +461,7 @@ with_clause = WITH_ , __ , [ RECURSIVE_ , __ ] , common_table_expression , { _ ,
 common_table_expression = cte_table_name , __ , AS_ , __ , [ ( NOT_ | ) , __ , MATERIALIZED_ , __ ] , OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR ;
 
 (* cte_table_name: SQLiteParser.g4 lines 217-219 *)
-cte_table_name = table_name , [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] ;
+cte_table_name = preset_cte_name , [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] ;
 
 (* delete_stmt: SQLiteParser.g4 lines 222-224
    TODO: Recursion - expr can contain subqueries *)
@@ -486,9 +487,10 @@ expr = expr_recursive ;
 
 (* expr_recursive: SQLiteParser.g4 lines 275-282
    TODO: Recursion - function calls, CAST, CASE all contain expr
-   NOTE: Explicit grouping added to fix EBNF parsing of [ A | B ] *)
+   NOTE: Explicit grouping added to fix EBNF parsing of [ A | B ]
+   NOTE: Removed percentile_clause as SQLite doesn't support WITHIN GROUP for most functions *)
 expr_recursive =
-      ( function_name , _ , OPEN_PAR , _ , [ ( ( [ DISTINCT_ , __ ] , expr , { _ , COMMA , _ , expr } , [ __ , order_clause ] ) | STAR ) ] , _ , CLOSE_PAR , [ __ , percentile_clause ] , [ __ , filter_clause ] , [ __ , over_clause ] )
+      ( function_name , _ , OPEN_PAR , _ , [ ( ( [ DISTINCT_ , __ ] , expr , { _ , COMMA , _ , expr } , [ __ , order_clause ] ) | STAR ) ] , _ , CLOSE_PAR , [ __ , filter_clause ] , [ __ , over_clause ] )
     | ( OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR )
     | ( CAST_ , _ , OPEN_PAR , _ , expr , __ , AS_ , __ , type_name , _ , CLOSE_PAR )
     | ( CASE_ , [ __ , expr ] , __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr , { __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr } , [ __ , ELSE_ , __ , expr ] , __ , END_ )
@@ -503,8 +505,9 @@ expr_or = ( expr_and , { __ , OR_ , __ , expr_and } ) | literal_value ;
    literal_value fallback provides escape hatch for backpressure at high depth *)
 expr_and = ( expr_not , { __ , AND_ , __ , expr_not } ) | literal_value ;
 
-(* expr_not: SQLiteParser.g4 lines 292-294 *)
-expr_not = { NOT_ , __ } , expr_binary ;
+(* expr_not: SQLiteParser.g4 lines 292-294
+   literal_value fallback provides escape hatch for backpressure at high depth *)
+expr_not = ( { NOT_ , __ } , expr_binary ) | literal_value ;
 
 (* expr_binary: SQLiteParser.g4 lines 296-316
    TODO: Recursion - IN clause can contain select_stmt or table_function with expr *)
@@ -552,7 +555,7 @@ expr_unary = { ( MINUS | PLUS | TILDE ) , _ } , expr_base ;
    NOTE: BIND_PARAMETER removed since $param/:param/? require bound values *)
 expr_base =
       literal_value
-    | [ schema_name , _ , DOT , _ ] , table_name , _ , DOT , _ , column_name
+    | ( [ fixed_schema , _ , DOT , _ ] , preset_table_name , _ , DOT , _ , preset_column_name )
     | column_name_excluding_string
     | ( OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR )
     | ( EXISTS_ , __ , OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR )
@@ -600,9 +603,10 @@ insert_stmt = [ with_clause , __ ] , (
     [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] , __ ,
     ( select_stmt , { __ , upsert_clause } | DEFAULT_ , __ , VALUES_ ) , [ __ , returning_clause ] ;
 
-(* returning_clause: SQLiteParser.g4 lines 394-398 *)
-returning_clause = RETURNING_ , __ , ( STAR | expr , [ [ __ ] , AS_ , __ , column_alias ] ) ,
-    { _ , COMMA , _ , ( STAR | expr , [ [ __ ] , AS_ , __ , column_alias ] ) } ;
+(* returning_clause: SQLiteParser.g4 lines 394-398
+   NOTE: Fixed AS clause whitespace to require space before AS *)
+returning_clause = RETURNING_ , __ , ( STAR | expr , [ __ , AS_ , __ , column_alias ] ) ,
+    { _ , COMMA , _ , ( STAR | expr , [ __ , AS_ , __ , column_alias ] ) } ;
 
 (* upsert_clause: SQLiteParser.g4 lines 400-409
    TODO: Recursion - expr can contain subqueries *)
@@ -646,31 +650,38 @@ select_stmt =
     | ( [ with_clause , __ ] , values_clause , { __ , compound_operator , __ , values_clause } )
     | ( [ with_clause , __ ] , values_clause ) ;
 
-(* join_clause: SQLiteParser.g4 lines 432-434 *)
-join_clause = table_or_subquery , { _ , join_operator , _ , table_or_subquery , [ __ , join_constraint ] } ;
+(* join_clause: SQLiteParser.g4 lines 432-434
+   NOTE: Requires whitespace around join operators to prevent token concatenation *)
+join_clause = table_or_subquery , { __ , join_operator , __ , table_or_subquery , [ __ , join_constraint ] } ;
 
 (* select_core: SQLiteParser.g4 lines 437-446
    Now only used in compound operations, can be either form *)
 select_core = select_core_select | values_clause ;
 
 (* table_or_subquery: SQLiteParser.g4 lines 449-459
-   TODO: Recursion - can contain select_stmt or join_clause (mutual recursion) *)
+   TODO: Recursion - can contain select_stmt or join_clause (mutual recursion)
+   NOTE: Uses safe identifier variants to avoid invalid identifiers in FROM clauses
+   NOTE: Split into explicit alternatives to ensure proper whitespace around aliases *)
 table_or_subquery =
-      [ schema_name , _ , DOT , _ ] , table_name , [ ( __ , AS_ , __ , table_alias ) | ( __ , table_alias_excluding_joins ) ] , [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ]
-    | [ schema_name , _ , DOT , _ ] , table_function_name , _ , OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR , [ [ __ ] , AS_ , __ , table_alias ]
-    | OPEN_PAR , _ , join_clause , _ , CLOSE_PAR
-    | OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR , [ [ __ ] , AS_ , __ , table_alias ] ;
+      ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , __ , AS_ , __ , table_alias_safe , [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ] )
+    | ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , __ , table_alias_safe , [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ] )
+    | ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ] )
+    | ( [ schema_name_safe , _ , DOT , _ ] , preset_table_function , _ , OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR , [ __ , AS_ , __ , table_alias_safe ] )
+    | ( OPEN_PAR , _ , join_clause , _ , CLOSE_PAR )
+    | ( OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR , [ __ , AS_ , __ , table_alias_safe ] ) ;
 
-(* result_column: SQLiteParser.g4 lines 461-465 *)
+(* result_column: SQLiteParser.g4 lines 461-465
+   NOTE: Fixed AS clause whitespace to require space before AS *)
 result_column =
       STAR
-    | table_name , _ , DOT , _ , STAR
-    | expr , [ [ __ ] , AS_ , __ , column_alias ] ;
+    | ( preset_table_name , _ , DOT , _ , STAR )
+    | ( expr , [ __ , AS_ , __ , column_alias ] ) ;
 
-(* join_operator: SQLiteParser.g4 lines 467-470 *)
+(* join_operator: SQLiteParser.g4 lines 467-470
+   NOTE: Explicit grouping and required whitespace between join keywords *)
 join_operator =
       COMMA
-    | [ NATURAL_ , __ ] , [ ( ( LEFT_ | RIGHT_ | FULL_ ) , [ __ , OUTER_ ] | INNER_ | CROSS_ ) , __ ] , JOIN_ ;
+    | ( [ NATURAL_ , __ ] , [ ( ( ( LEFT_ | RIGHT_ | FULL_ ) , __ , [ OUTER_ , __ ] ) | ( INNER_ , __ ) | ( CROSS_ , __ ) ) ] , JOIN_ ) ;
 
 (* join_constraint: SQLiteParser.g4 lines 472-475 *)
 join_constraint =
@@ -887,9 +898,83 @@ fallback =
     | join_keyword
     | RAISE_ ;
 
-(* fallback_for_types: Subset of fallback safe for use as type names.
-   Excludes join_keyword (CROSS, FULL, NATURAL, etc.) and RAISE_ which cause syntax errors *)
-fallback_for_types = fallback_excluding_conflicts ;
+(* fallback_for_types_safe: Subset of fallback safe for use as type names.
+   Excludes join_keyword (CROSS, FULL, NATURAL, etc.), RAISE_, and compound operators
+   (EXCEPT, INTERSECT, UNION, WITHIN) which cause syntax errors in type context *)
+fallback_for_types_safe =
+      ABORT_
+    | ACTION_
+    | AFTER_
+    | ALWAYS_
+    | ANALYZE_
+    | ASC_
+    | ATTACH_
+    | BEFORE_
+    | BEGIN_
+    | BY_
+    | CASCADE_
+    | COLUMN_
+    | CONFLICT_
+    | CURRENT_
+    | DATABASE_
+    | DEFERRED_
+    | DESC_
+    | DETACH_
+    | DO_
+    | EACH_
+    | END_
+    | EXCLUDE_
+    | EXCLUSIVE_
+    | EXPLAIN_
+    | FAIL_
+    | FIRST_
+    | FOLLOWING_
+    | FOR_
+    | GENERATED_
+    | GROUPS_
+    | IF_
+    | IGNORE_
+    | IMMEDIATE_
+    | INITIALLY_
+    | INSTEAD_
+    | KEY_
+    | LAST_
+    | MATCH_
+    | MATERIALIZED_
+    | NO_
+    | NULLS_
+    | OF_
+    | OFFSET_
+    | OTHERS_
+    | PARTITION_
+    | PLAN_
+    | PRAGMA_
+    | PRECEDING_
+    | QUERY_
+    | RANGE_
+    | RECURSIVE_
+    | REINDEX_
+    | RELEASE_
+    | RENAME_
+    | RESTRICT_
+    | ROLLBACK_
+    | ROW_
+    | ROWID_
+    | ROWS_
+    | SAVEPOINT_
+    | STORED_
+    | STRICT_
+    | TEMP_
+    | TEMPORARY_
+    | TIES_
+    | TRIGGER_
+    | VACUUM_
+    | VIEW_
+    | VIRTUAL_
+    | WITHOUT_ ;
+
+(* fallback_for_types: Uses the safer subset *)
+fallback_for_types = fallback_for_types_safe ;
 
 (* any_name_for_types: Like any_name but excludes problematic keywords *)
 any_name_for_types =
@@ -908,8 +993,8 @@ name_for_types = any_name_for_types ;
 name = any_name ;
 
 (* function_name: SQLiteParser.g4 lines 772-774
-   NOTE: Restricted to IDENTIFIER only to avoid invalid SQL like ''() or INDEXED() *)
-function_name = IDENTIFIER ;
+   NOTE: Uses preset function names to avoid generating keywords as function names *)
+function_name = preset_function_name ;
 
 (* schema_name: SQLiteParser.g4 lines 776-778 *)
 schema_name = any_name ;
@@ -923,14 +1008,17 @@ table_or_index_name = any_name ;
 (* column_name: SQLiteParser.g4 lines 788-790 *)
 column_name = any_name ;
 
-(* column_name_excluding_string: SQLiteParser.g4 lines 792-794 *)
-column_name_excluding_string = any_name_excluding_string ;
+(* column_name_excluding_string: SQLiteParser.g4 lines 792-794
+   NOTE: Uses preset column names to avoid generating SQL keywords as column refs *)
+column_name_excluding_string = preset_column_name ;
 
-(* column_alias: SQLiteParser.g4 lines 796-798 *)
-column_alias = any_name ;
+(* column_alias: SQLiteParser.g4 lines 796-798
+   NOTE: Uses preset names to avoid compound operators as aliases *)
+column_alias = preset_column_name | STRING_LITERAL ;
 
-(* collation_name: SQLiteParser.g4 lines 800-802 *)
-collation_name = any_name ;
+(* collation_name: SQLiteParser.g4 lines 800-802
+   NOTE: Uses preset collation names to avoid invalid collation names *)
+collation_name = "BINARY" | "NOCASE" | "RTRIM" ;
 
 (* foreign_table: SQLiteParser.g4 lines 804-806 *)
 foreign_table = any_name ;
@@ -959,8 +1047,9 @@ table_alias = any_name ;
 (* table_alias_excluding_joins: SQLiteParser.g4 lines 836-838 *)
 table_alias_excluding_joins = any_name_excluding_joins ;
 
-(* window_name: SQLiteParser.g4 lines 840-842 *)
-window_name = any_name ;
+(* window_name: SQLiteParser.g4 lines 840-842
+   NOTE: Uses preset names to avoid invalid window names *)
+window_name = preset_table_name ;
 
 (* alias: SQLiteParser.g4 lines 844-846 *)
 alias = any_name ;
@@ -969,8 +1058,8 @@ alias = any_name ;
 base_window_name = any_name ;
 
 (* table_function_name: SQLiteParser.g4 lines 852-854
-   NOTE: Restricted to IDENTIFIER only to avoid invalid SQL like ''(args) *)
-table_function_name = IDENTIFIER ;
+   NOTE: Uses preset table functions to avoid generating keywords as function names *)
+table_function_name = preset_table_function ;
 
 (* any_name_excluding_raise: SQLiteParser.g4 lines 856-861 *)
 any_name_excluding_raise =
@@ -996,3 +1085,56 @@ any_name =
       IDENTIFIER
     | fallback
     | STRING_LITERAL ;
+
+(* ============================================================================
+   PRESET IDENTIFIERS
+
+   These preset identifier lists improve grammar validity by using safe,
+   non-reserved identifiers for table/column names in qualified references.
+   ============================================================================ *)
+
+(* preset_table_name: Safe table names for qualified references (20 options) *)
+preset_table_name =
+      "users" | "orders" | "items" | "products" | "customers"
+    | "accounts" | "events" | "logs" | "sessions" | "config"
+    | "metadata" | "cache" | "tokens" | "messages" | "comments"
+    | "tags" | "categories" | "files" | "records" | "data" ;
+
+(* preset_column_name: Safe column names for qualified references (20 options) *)
+preset_column_name =
+      "id" | "name" | "value" | "type" | "status"
+    | "created" | "updated" | "count" | "total" | "price"
+    | "qty" | "flag" | "code" | "key" | "idx"
+    | "ref" | "seq" | "num" | "text" | "blob" ;
+
+(* fixed_schema: Always "main" for schema-qualified references *)
+fixed_schema = "main" ;
+
+(* preset_cte_name: Safe CTE names (reuse preset_table_name) *)
+preset_cte_name = preset_table_name ;
+
+(* ============================================================================
+   SAFE IDENTIFIER VARIANTS FOR FROM CLAUSE CONTEXTS
+
+   These variants exclude STRING_LITERAL and problematic fallback keywords
+   that can cause syntax errors when used as identifiers in FROM clauses.
+   ============================================================================ *)
+
+(* schema_name_safe: Only "main" or "temp" to avoid invalid schema names *)
+schema_name_safe = "main" | "temp" ;
+
+(* table_name_for_from: Safe table names for FROM clause usage *)
+table_name_for_from = preset_table_name ;
+
+(* table_alias_safe: Safe aliases for tables in FROM clauses *)
+table_alias_safe = preset_table_name ;
+
+(* preset_table_function: Known SQLite table-valued functions *)
+preset_table_function = "json_each" | "json_tree" | "generate_series" | "pragma_table_info" ;
+
+(* preset_function_name: Common SQLite scalar/aggregate functions that won't collide with keywords *)
+preset_function_name =
+      "abs" | "avg" | "count" | "length" | "lower" | "max" | "min" | "sum" | "upper"
+    | "coalesce" | "ifnull" | "nullif" | "typeof" | "hex" | "quote" | "random"
+    | "round" | "substr" | "trim" | "ltrim" | "rtrim" | "replace" | "instr"
+    | "group_concat" | "total" | "zeroblob" | "printf" | "unicode" | "char" ;
