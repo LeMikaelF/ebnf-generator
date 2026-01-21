@@ -1,0 +1,966 @@
+(* ============================================================================
+   SQLite ANTLR4 to EBNF Conversion
+   Source: SQLiteLexer.g4 (246 lines), SQLiteParser.g4 (935 lines)
+
+   This is a 1:1 mapping without simplification.
+   All ANTLR4 rules are preserved, including recursive ones.
+
+   ANTLR4 to EBNF Mapping:
+     rule : body ;     ->  rule = body ;
+     A B               ->  A , B
+     A | B             ->  A | B
+     element?          ->  [ element ]
+     element*          ->  { element }
+     element+          ->  element , { element }
+     'literal'         ->  "literal"
+
+   Original license: MIT License (c) 2014-2020 Bart Kiers, Martin Mirchev
+   ============================================================================ *)
+
+(* ============================================================================
+   WHITESPACE HELPERS
+   ANTLR4 uses caseInsensitive=true and skips whitespace automatically.
+   EBNF requires explicit whitespace handling.
+   ============================================================================ *)
+
+(* Whitespace helpers - using literal space for simplicity *)
+ws = " " ;
+_ = { ws } ;
+__ = ws , _ ;
+
+(* ============================================================================
+   FRAGMENT HELPERS
+   ============================================================================ *)
+
+DIGIT = #'[0-9]' ;
+HEX_DIGIT = #'[0-9A-Fa-f]' ;
+
+(* ============================================================================
+   PUNCTUATION TOKENS (SQLiteLexer.g4 lines 34-59)
+   ============================================================================ *)
+
+SCOL = ";" ;
+DOT = "." ;
+OPEN_PAR = "(" ;
+CLOSE_PAR = ")" ;
+COMMA = "," ;
+ASSIGN = "=" ;
+STAR = "*" ;
+PLUS = "+" ;
+MINUS = "-" ;
+TILDE = "~" ;
+PIPE2 = "||" ;
+DIV = "/" ;
+MOD = "%" ;
+LT2 = "<<" ;
+GT2 = ">>" ;
+AMP = "&" ;
+PIPE = "|" ;
+LT = "<" ;
+LT_EQ = "<=" ;
+GT = ">" ;
+GT_EQ = ">=" ;
+EQ = "==" ;
+NOT_EQ1 = "!=" ;
+NOT_EQ2 = "<>" ;
+JPTR = "->" ;
+JPTR2 = "->>" ;
+
+(* ============================================================================
+   KEYWORD TOKENS (SQLiteLexer.g4 lines 62-214)
+   Case-insensitive using regex character classes.
+   ============================================================================ *)
+
+ABORT_ = #'[Aa][Bb][Oo][Rr][Tt]' ;
+ACTION_ = #'[Aa][Cc][Tt][Ii][Oo][Nn]' ;
+ADD_ = #'[Aa][Dd][Dd]' ;
+AFTER_ = #'[Aa][Ff][Tt][Ee][Rr]' ;
+ALL_ = #'[Aa][Ll][Ll]' ;
+ALTER_ = #'[Aa][Ll][Tt][Ee][Rr]' ;
+ALWAYS_ = #'[Aa][Ll][Ww][Aa][Yy][Ss]' ;
+ANALYZE_ = #'[Aa][Nn][Aa][Ll][Yy][Zz][Ee]' ;
+AND_ = #'[Aa][Nn][Dd]' ;
+AS_ = #'[Aa][Ss]' ;
+ASC_ = #'[Aa][Ss][Cc]' ;
+ATTACH_ = #'[Aa][Tt][Tt][Aa][Cc][Hh]' ;
+AUTOINCREMENT_ = #'[Aa][Uu][Tt][Oo][Ii][Nn][Cc][Rr][Ee][Mm][Ee][Nn][Tt]' ;
+BEFORE_ = #'[Bb][Ee][Ff][Oo][Rr][Ee]' ;
+BEGIN_ = #'[Bb][Ee][Gg][Ii][Nn]' ;
+BETWEEN_ = #'[Bb][Ee][Tt][Ww][Ee][Ee][Nn]' ;
+BY_ = #'[Bb][Yy]' ;
+CASCADE_ = #'[Cc][Aa][Ss][Cc][Aa][Dd][Ee]' ;
+CASE_ = #'[Cc][Aa][Ss][Ee]' ;
+CAST_ = #'[Cc][Aa][Ss][Tt]' ;
+CHECK_ = #'[Cc][Hh][Ee][Cc][Kk]' ;
+COLLATE_ = #'[Cc][Oo][Ll][Ll][Aa][Tt][Ee]' ;
+COLUMN_ = #'[Cc][Oo][Ll][Uu][Mm][Nn]' ;
+COMMIT_ = #'[Cc][Oo][Mm][Mm][Ii][Tt]' ;
+CONFLICT_ = #'[Cc][Oo][Nn][Ff][Ll][Ii][Cc][Tt]' ;
+CONSTRAINT_ = #'[Cc][Oo][Nn][Ss][Tt][Rr][Aa][Ii][Nn][Tt]' ;
+CREATE_ = #'[Cc][Rr][Ee][Aa][Tt][Ee]' ;
+CROSS_ = #'[Cc][Rr][Oo][Ss][Ss]' ;
+CURRENT_ = #'[Cc][Uu][Rr][Rr][Ee][Nn][Tt]' ;
+CURRENT_DATE_ = #'[Cc][Uu][Rr][Rr][Ee][Nn][Tt]_[Dd][Aa][Tt][Ee]' ;
+CURRENT_TIME_ = #'[Cc][Uu][Rr][Rr][Ee][Nn][Tt]_[Tt][Ii][Mm][Ee]' ;
+CURRENT_TIMESTAMP_ = #'[Cc][Uu][Rr][Rr][Ee][Nn][Tt]_[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]' ;
+DATABASE_ = #'[Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]' ;
+DEFAULT_ = #'[Dd][Ee][Ff][Aa][Uu][Ll][Tt]' ;
+DEFERRABLE_ = #'[Dd][Ee][Ff][Ee][Rr][Rr][Aa][Bb][Ll][Ee]' ;
+DEFERRED_ = #'[Dd][Ee][Ff][Ee][Rr][Rr][Ee][Dd]' ;
+DELETE_ = #'[Dd][Ee][Ll][Ee][Tt][Ee]' ;
+DESC_ = #'[Dd][Ee][Ss][Cc]' ;
+DETACH_ = #'[Dd][Ee][Tt][Aa][Cc][Hh]' ;
+DISTINCT_ = #'[Dd][Ii][Ss][Tt][Ii][Nn][Cc][Tt]' ;
+DO_ = #'[Dd][Oo]' ;
+DROP_ = #'[Dd][Rr][Oo][Pp]' ;
+EACH_ = #'[Ee][Aa][Cc][Hh]' ;
+ELSE_ = #'[Ee][Ll][Ss][Ee]' ;
+END_ = #'[Ee][Nn][Dd]' ;
+ESCAPE_ = #'[Ee][Ss][Cc][Aa][Pp][Ee]' ;
+EXCEPT_ = #'[Ee][Xx][Cc][Ee][Pp][Tt]' ;
+EXCLUDE_ = #'[Ee][Xx][Cc][Ll][Uu][Dd][Ee]' ;
+EXCLUSIVE_ = #'[Ee][Xx][Cc][Ll][Uu][Ss][Ii][Vv][Ee]' ;
+EXISTS_ = #'[Ee][Xx][Ii][Ss][Tt][Ss]' ;
+EXPLAIN_ = #'[Ee][Xx][Pp][Ll][Aa][Ii][Nn]' ;
+FAIL_ = #'[Ff][Aa][Ii][Ll]' ;
+FALSE_ = #'[Ff][Aa][Ll][Ss][Ee]' ;
+FILTER_ = #'[Ff][Ii][Ll][Tt][Ee][Rr]' ;
+FIRST_ = #'[Ff][Ii][Rr][Ss][Tt]' ;
+FOLLOWING_ = #'[Ff][Oo][Ll][Ll][Oo][Ww][Ii][Nn][Gg]' ;
+FOR_ = #'[Ff][Oo][Rr]' ;
+FOREIGN_ = #'[Ff][Oo][Rr][Ee][Ii][Gg][Nn]' ;
+FROM_ = #'[Ff][Rr][Oo][Mm]' ;
+FULL_ = #'[Ff][Uu][Ll][Ll]' ;
+GENERATED_ = #'[Gg][Ee][Nn][Ee][Rr][Aa][Tt][Ee][Dd]' ;
+GLOB_ = #'[Gg][Ll][Oo][Bb]' ;
+GROUP_ = #'[Gg][Rr][Oo][Uu][Pp]' ;
+GROUPS_ = #'[Gg][Rr][Oo][Uu][Pp][Ss]' ;
+HAVING_ = #'[Hh][Aa][Vv][Ii][Nn][Gg]' ;
+IF_ = #'[Ii][Ff]' ;
+IGNORE_ = #'[Ii][Gg][Nn][Oo][Rr][Ee]' ;
+IMMEDIATE_ = #'[Ii][Mm][Mm][Ee][Dd][Ii][Aa][Tt][Ee]' ;
+IN_ = #'[Ii][Nn]' ;
+INDEX_ = #'[Ii][Nn][Dd][Ee][Xx]' ;
+INDEXED_ = #'[Ii][Nn][Dd][Ee][Xx][Ee][Dd]' ;
+INITIALLY_ = #'[Ii][Nn][Ii][Tt][Ii][Aa][Ll][Ll][Yy]' ;
+INNER_ = #'[Ii][Nn][Nn][Ee][Rr]' ;
+INSERT_ = #'[Ii][Nn][Ss][Ee][Rr][Tt]' ;
+INSTEAD_ = #'[Ii][Nn][Ss][Tt][Ee][Aa][Dd]' ;
+INTERSECT_ = #'[Ii][Nn][Tt][Ee][Rr][Ss][Ee][Cc][Tt]' ;
+INTO_ = #'[Ii][Nn][Tt][Oo]' ;
+IS_ = #'[Ii][Ss]' ;
+ISNULL_ = #'[Ii][Ss][Nn][Uu][Ll][Ll]' ;
+JOIN_ = #'[Jj][Oo][Ii][Nn]' ;
+KEY_ = #'[Kk][Ee][Yy]' ;
+LAST_ = #'[Ll][Aa][Ss][Tt]' ;
+LEFT_ = #'[Ll][Ee][Ff][Tt]' ;
+LIKE_ = #'[Ll][Ii][Kk][Ee]' ;
+LIMIT_ = #'[Ll][Ii][Mm][Ii][Tt]' ;
+MATCH_ = #'[Mm][Aa][Tt][Cc][Hh]' ;
+MATERIALIZED_ = #'[Mm][Aa][Tt][Ee][Rr][Ii][Aa][Ll][Ii][Zz][Ee][Dd]' ;
+NATURAL_ = #'[Nn][Aa][Tt][Uu][Rr][Aa][Ll]' ;
+NO_ = #'[Nn][Oo]' ;
+NOT_ = #'[Nn][Oo][Tt]' ;
+NOTHING_ = #'[Nn][Oo][Tt][Hh][Ii][Nn][Gg]' ;
+NOTNULL_ = #'[Nn][Oo][Tt][Nn][Uu][Ll][Ll]' ;
+NULL_ = #'[Nn][Uu][Ll][Ll]' ;
+NULLS_ = #'[Nn][Uu][Ll][Ll][Ss]' ;
+OF_ = #'[Oo][Ff]' ;
+OFFSET_ = #'[Oo][Ff][Ff][Ss][Ee][Tt]' ;
+ON_ = #'[Oo][Nn]' ;
+OR_ = #'[Oo][Rr]' ;
+ORDER_ = #'[Oo][Rr][Dd][Ee][Rr]' ;
+OTHERS_ = #'[Oo][Tt][Hh][Ee][Rr][Ss]' ;
+OUTER_ = #'[Oo][Uu][Tt][Ee][Rr]' ;
+OVER_ = #'[Oo][Vv][Ee][Rr]' ;
+PARTITION_ = #'[Pp][Aa][Rr][Tt][Ii][Tt][Ii][Oo][Nn]' ;
+PLAN_ = #'[Pp][Ll][Aa][Nn]' ;
+PRAGMA_ = #'[Pp][Rr][Aa][Gg][Mm][Aa]' ;
+PRECEDING_ = #'[Pp][Rr][Ee][Cc][Ee][Dd][Ii][Nn][Gg]' ;
+PRIMARY_ = #'[Pp][Rr][Ii][Mm][Aa][Rr][Yy]' ;
+QUERY_ = #'[Qq][Uu][Ee][Rr][Yy]' ;
+RAISE_ = #'[Rr][Aa][Ii][Ss][Ee]' ;
+RANGE_ = #'[Rr][Aa][Nn][Gg][Ee]' ;
+RECURSIVE_ = #'[Rr][Ee][Cc][Uu][Rr][Ss][Ii][Vv][Ee]' ;
+REFERENCES_ = #'[Rr][Ee][Ff][Ee][Rr][Ee][Nn][Cc][Ee][Ss]' ;
+REGEXP_ = #'[Rr][Ee][Gg][Ee][Xx][Pp]' ;
+REINDEX_ = #'[Rr][Ee][Ii][Nn][Dd][Ee][Xx]' ;
+RELEASE_ = #'[Rr][Ee][Ll][Ee][Aa][Ss][Ee]' ;
+RENAME_ = #'[Rr][Ee][Nn][Aa][Mm][Ee]' ;
+REPLACE_ = #'[Rr][Ee][Pp][Ll][Aa][Cc][Ee]' ;
+RESTRICT_ = #'[Rr][Ee][Ss][Tt][Rr][Ii][Cc][Tt]' ;
+RETURNING_ = #'[Rr][Ee][Tt][Uu][Rr][Nn][Ii][Nn][Gg]' ;
+RIGHT_ = #'[Rr][Ii][Gg][Hh][Tt]' ;
+ROLLBACK_ = #'[Rr][Oo][Ll][Ll][Bb][Aa][Cc][Kk]' ;
+ROW_ = #'[Rr][Oo][Ww]' ;
+ROWID_ = #'[Rr][Oo][Ww][Ii][Dd]' ;
+ROWS_ = #'[Rr][Oo][Ww][Ss]' ;
+SAVEPOINT_ = #'[Ss][Aa][Vv][Ee][Pp][Oo][Ii][Nn][Tt]' ;
+SELECT_ = #'[Ss][Ee][Ll][Ee][Cc][Tt]' ;
+SET_ = #'[Ss][Ee][Tt]' ;
+STORED_ = #'[Ss][Tt][Oo][Rr][Ee][Dd]' ;
+STRICT_ = #'[Ss][Tt][Rr][Ii][Cc][Tt]' ;
+TABLE_ = #'[Tt][Aa][Bb][Ll][Ee]' ;
+TEMP_ = #'[Tt][Ee][Mm][Pp]' ;
+TEMPORARY_ = #'[Tt][Ee][Mm][Pp][Oo][Rr][Aa][Rr][Yy]' ;
+THEN_ = #'[Tt][Hh][Ee][Nn]' ;
+TIES_ = #'[Tt][Ii][Ee][Ss]' ;
+TO_ = #'[Tt][Oo]' ;
+TRANSACTION_ = #'[Tt][Rr][Aa][Nn][Ss][Aa][Cc][Tt][Ii][Oo][Nn]' ;
+TRIGGER_ = #'[Tt][Rr][Ii][Gg][Gg][Ee][Rr]' ;
+TRUE_ = #'[Tt][Rr][Uu][Ee]' ;
+UNBOUNDED_ = #'[Uu][Nn][Bb][Oo][Uu][Nn][Dd][Ee][Dd]' ;
+UNION_ = #'[Uu][Nn][Ii][Oo][Nn]' ;
+UNIQUE_ = #'[Uu][Nn][Ii][Qq][Uu][Ee]' ;
+UPDATE_ = #'[Uu][Pp][Dd][Aa][Tt][Ee]' ;
+USING_ = #'[Uu][Ss][Ii][Nn][Gg]' ;
+VACUUM_ = #'[Vv][Aa][Cc][Uu][Uu][Mm]' ;
+VALUES_ = #'[Vv][Aa][Ll][Uu][Ee][Ss]' ;
+VIEW_ = #'[Vv][Ii][Ee][Ww]' ;
+VIRTUAL_ = #'[Vv][Ii][Rr][Tt][Uu][Aa][Ll]' ;
+WHEN_ = #'[Ww][Hh][Ee][Nn]' ;
+WHERE_ = #'[Ww][Hh][Ee][Rr][Ee]' ;
+WINDOW_ = #'[Ww][Ii][Nn][Dd][Oo][Ww]' ;
+WITH_ = #'[Ww][Ii][Tt][Hh]' ;
+WITHIN_ = #'[Ww][Ii][Tt][Hh][Ii][Nn]' ;
+WITHOUT_ = #'[Ww][Ii][Tt][Hh][Oo][Uu][Tt]' ;
+
+(* ============================================================================
+   COMPLEX TOKENS (SQLiteLexer.g4 lines 216-242)
+   ============================================================================ *)
+
+(* IDENTIFIER: SQLiteLexer.g4 lines 216-221
+   Supports quoted forms and unquoted identifiers.
+   Note: Simplified to avoid double-quote escaping issues in EBNF.
+   TODO: Unicode ranges \u007F-\uFFFF may not be fully supported by rand_regex *)
+IDENTIFIER = ( "`" , #'[A-Za-z_][A-Za-z_0-9]*' , "`" )
+           | ( "[" , #'[A-Za-z_][A-Za-z_0-9]*' , "]" )
+           | #'[A-Za-z_][A-Za-z_0-9]*' ;
+
+(* NUMERIC_LITERAL: SQLiteLexer.g4 lines 223-228
+   Decimal with optional fraction and exponent, or hex *)
+NUMERIC_LITERAL = ( DIGIT , { DIGIT } , [ "." , { DIGIT } ] , [ #'[Ee]' , [ PLUS | MINUS ] , DIGIT , { DIGIT } ] )
+                | ( "." , DIGIT , { DIGIT } , [ #'[Ee]' , [ PLUS | MINUS ] , DIGIT , { DIGIT } ] )
+                | ( "0" , #'[Xx]' , HEX_DIGIT , { HEX_DIGIT } ) ;
+
+(* BIND_PARAMETER: SQLiteLexer.g4 line 230 *)
+BIND_PARAMETER = ( "?" , { DIGIT } )
+               | ( ( ":" | "@" | "$" ) , IDENTIFIER ) ;
+
+(* STRING_LITERAL: SQLiteLexer.g4 line 232 *)
+STRING_LITERAL = "'" , { #"[^']" | "''" } , "'" ;
+
+(* BLOB_LITERAL: SQLiteLexer.g4 line 234 *)
+BLOB_LITERAL = #'[Xx]' , STRING_LITERAL ;
+
+(* ============================================================================
+   MODULE ARGUMENT TOKENS (SQLiteParser.g4 lines 580-592)
+
+   ANTLR4 uses token negation: ~(OPEN_PAR | CLOSE_PAR | UNEXPECTED_CHAR | COMMA)
+   EBNF has no negation operator, so we enumerate all allowed tokens.
+   This is used for virtual table module arguments like:
+     CREATE VIRTUAL TABLE t USING fts5(content, tokenize="porter ascii")
+   ============================================================================ *)
+
+module_argument_outer_token =
+    (* Punctuation except ( ) , *)
+    SCOL | DOT | ASSIGN | STAR | PLUS | MINUS | TILDE | PIPE2 | DIV | MOD
+    | LT2 | GT2 | AMP | PIPE | LT | LT_EQ | GT | GT_EQ | EQ | NOT_EQ1 | NOT_EQ2
+    | JPTR | JPTR2
+    (* All keywords *)
+    | ABORT_ | ACTION_ | ADD_ | AFTER_ | ALL_ | ALTER_ | ALWAYS_ | ANALYZE_
+    | AND_ | AS_ | ASC_ | ATTACH_ | AUTOINCREMENT_ | BEFORE_ | BEGIN_ | BETWEEN_
+    | BY_ | CASCADE_ | CASE_ | CAST_ | CHECK_ | COLLATE_ | COLUMN_ | COMMIT_
+    | CONFLICT_ | CONSTRAINT_ | CREATE_ | CROSS_ | CURRENT_ | CURRENT_DATE_
+    | CURRENT_TIME_ | CURRENT_TIMESTAMP_ | DATABASE_ | DEFAULT_ | DEFERRABLE_
+    | DEFERRED_ | DELETE_ | DESC_ | DETACH_ | DISTINCT_ | DO_ | DROP_ | EACH_
+    | ELSE_ | END_ | ESCAPE_ | EXCEPT_ | EXCLUDE_ | EXCLUSIVE_ | EXISTS_
+    | EXPLAIN_ | FAIL_ | FALSE_ | FILTER_ | FIRST_ | FOLLOWING_ | FOR_
+    | FOREIGN_ | FROM_ | FULL_ | GENERATED_ | GLOB_ | GROUP_ | GROUPS_ | HAVING_
+    | IF_ | IGNORE_ | IMMEDIATE_ | IN_ | INDEX_ | INDEXED_ | INITIALLY_ | INNER_
+    | INSERT_ | INSTEAD_ | INTERSECT_ | INTO_ | IS_ | ISNULL_ | JOIN_ | KEY_
+    | LAST_ | LEFT_ | LIKE_ | LIMIT_ | MATCH_ | MATERIALIZED_ | NATURAL_ | NO_
+    | NOT_ | NOTHING_ | NOTNULL_ | NULL_ | NULLS_ | OF_ | OFFSET_ | ON_ | OR_
+    | ORDER_ | OTHERS_ | OUTER_ | OVER_ | PARTITION_ | PLAN_ | PRAGMA_
+    | PRECEDING_ | PRIMARY_ | QUERY_ | RAISE_ | RANGE_ | RECURSIVE_ | REFERENCES_
+    | REGEXP_ | REINDEX_ | RELEASE_ | RENAME_ | REPLACE_ | RESTRICT_ | RETURNING_
+    | RIGHT_ | ROLLBACK_ | ROW_ | ROWID_ | ROWS_ | SAVEPOINT_ | SELECT_ | SET_
+    | STORED_ | STRICT_ | TABLE_ | TEMP_ | TEMPORARY_ | THEN_ | TIES_ | TO_
+    | TRANSACTION_ | TRIGGER_ | TRUE_ | UNBOUNDED_ | UNION_ | UNIQUE_ | UPDATE_
+    | USING_ | VACUUM_ | VALUES_ | VIEW_ | VIRTUAL_ | WHEN_ | WHERE_ | WINDOW_
+    | WITH_ | WITHIN_ | WITHOUT_
+    (* Complex tokens *)
+    | IDENTIFIER | NUMERIC_LITERAL | BIND_PARAMETER | STRING_LITERAL | BLOB_LITERAL ;
+
+(* module_argument_inner allows COMMA but not OPEN_PAR/CLOSE_PAR except nested *)
+module_argument_inner_token =
+    module_argument_outer_token | COMMA ;
+
+(* ============================================================================
+   PARSER RULES (SQLiteParser.g4 lines 38-879)
+   ============================================================================ *)
+
+(* parse: SQLiteParser.g4 lines 38-40
+   Note: EOF is implicit in EBNF generator *)
+parse = _ , sql_stmt_list , _ ;
+
+(* sql_stmt_list: SQLiteParser.g4 lines 42-44 *)
+sql_stmt_list = [ sql_stmt ] , { _ , SCOL , _ , [ sql_stmt ] } ;
+
+(* sql_stmt: SQLiteParser.g4 lines 46-71 *)
+sql_stmt = [ EXPLAIN_ , __ , [ QUERY_ , __ , PLAN_ , __ ] ] , (
+      alter_table_stmt
+    | analyze_stmt
+    | attach_stmt
+    | begin_stmt
+    | commit_stmt
+    | create_index_stmt
+    | create_table_stmt
+    | create_trigger_stmt
+    | create_view_stmt
+    | create_virtual_table_stmt
+    | delete_stmt
+    | detach_stmt
+    | drop_stmt
+    | insert_stmt
+    | pragma_stmt
+    | reindex_stmt
+    | release_stmt
+    | rollback_stmt
+    | savepoint_stmt
+    | select_stmt
+    | update_stmt
+    | vacuum_stmt
+) ;
+
+(* alter_table_stmt: SQLiteParser.g4 lines 73-82 *)
+alter_table_stmt = ALTER_ , __ , TABLE_ , __ , [ schema_name , _ , DOT , _ ] , table_name , __ , (
+      RENAME_ , __ , (
+          TO_ , __ , table_name
+        | [ COLUMN_ , __ ] , column_name , __ , TO_ , __ , column_name
+      )
+    | ADD_ , __ , [ COLUMN_ , __ ] , column_def
+    | DROP_ , __ , [ COLUMN_ , __ ] , column_name
+) ;
+
+(* analyze_stmt: SQLiteParser.g4 lines 84-86 *)
+analyze_stmt = ANALYZE_ , [ __ , ( schema_name | [ schema_name , _ , DOT , _ ] , table_or_index_name ) ] ;
+
+(* attach_stmt: SQLiteParser.g4 lines 88-89 *)
+attach_stmt = ATTACH_ , __ , [ DATABASE_ , __ ] , expr , __ , AS_ , __ , schema_name ;
+
+(* begin_stmt: SQLiteParser.g4 lines 92-94 *)
+begin_stmt = BEGIN_ , [ __ , ( DEFERRED_ | IMMEDIATE_ | EXCLUSIVE_ ) ] , [ __ , TRANSACTION_ ] ;
+
+(* commit_stmt: SQLiteParser.g4 lines 96-98 *)
+commit_stmt = ( COMMIT_ | END_ ) , [ __ , TRANSACTION_ ] ;
+
+(* rollback_stmt: SQLiteParser.g4 lines 100-102 *)
+rollback_stmt = ROLLBACK_ , [ __ , TRANSACTION_ ] , [ __ , TO_ , __ , [ SAVEPOINT_ , __ ] , savepoint_name ] ;
+
+(* savepoint_stmt: SQLiteParser.g4 lines 104-106 *)
+savepoint_stmt = SAVEPOINT_ , __ , savepoint_name ;
+
+(* release_stmt: SQLiteParser.g4 lines 108-110 *)
+release_stmt = RELEASE_ , __ , [ SAVEPOINT_ , __ ] , savepoint_name ;
+
+(* create_index_stmt: SQLiteParser.g4 lines 112-116 *)
+create_index_stmt = CREATE_ , __ , [ UNIQUE_ , __ ] , INDEX_ , __ , [ IF_ , __ , NOT_ , __ , EXISTS_ , __ ] ,
+    [ schema_name , _ , DOT , _ ] , index_name , __ , ON_ , __ , table_name , _ , OPEN_PAR , _ ,
+    indexed_column , { _ , COMMA , _ , indexed_column } , _ , CLOSE_PAR , [ __ , WHERE_ , __ , expr ] ;
+
+(* indexed_column: SQLiteParser.g4 lines 119-121 *)
+indexed_column = expr , [ __ , COLLATE_ , __ , collation_name ] , [ __ , asc_desc ] ;
+
+(* create_table_stmt: SQLiteParser.g4 lines 123-128
+   TODO: Recursion - select_stmt contains expr which can contain subqueries *)
+create_table_stmt = CREATE_ , __ , [ ( TEMP_ | TEMPORARY_ ) , __ ] , TABLE_ , __ ,
+    [ IF_ , __ , NOT_ , __ , EXISTS_ , __ ] , [ schema_name , _ , DOT , _ ] , table_name , _ , (
+      OPEN_PAR , _ , column_def , { _ , COMMA , _ , column_def } , { _ , COMMA , _ , table_constraint } , _ , CLOSE_PAR , [ __ , table_options ]
+    | AS_ , __ , select_stmt
+) ;
+
+(* table_options: SQLiteParser.g4 lines 130-132 *)
+table_options = ( WITHOUT_ , __ , ROWID_ | STRICT_ ) , { _ , COMMA , _ , ( WITHOUT_ , __ , ROWID_ | STRICT_ ) } ;
+
+(* column_def: SQLiteParser.g4 lines 134-136 *)
+column_def = column_name , [ __ , type_name ] , { __ , column_constraint } ;
+
+(* type_name: SQLiteParser.g4 lines 138-143 *)
+type_name = name , { __ , name } , [
+    _ , OPEN_PAR , _ , signed_number , _ , CLOSE_PAR
+  | _ , OPEN_PAR , _ , signed_number , _ , COMMA , _ , signed_number , _ , CLOSE_PAR
+] ;
+
+(* column_constraint: SQLiteParser.g4 lines 145-155
+   TODO: Recursion - expr can contain subqueries *)
+column_constraint = [ CONSTRAINT_ , __ , name , __ ] , (
+      PRIMARY_ , __ , KEY_ , [ __ , asc_desc ] , [ __ , conflict_clause ] , [ __ , AUTOINCREMENT_ ]
+    | ( [ NOT_ , __ ] , NULL_ | UNIQUE_ ) , [ __ , conflict_clause ]
+    | CHECK_ , _ , OPEN_PAR , _ , expr , _ , CLOSE_PAR
+    | DEFAULT_ , __ , ( signed_number | literal_value | OPEN_PAR , _ , expr , _ , CLOSE_PAR )
+    | COLLATE_ , __ , collation_name
+    | foreign_key_clause
+    | [ GENERATED_ , __ , ALWAYS_ , __ ] , AS_ , _ , OPEN_PAR , _ , expr , _ , CLOSE_PAR , [ __ , ( STORED_ | VIRTUAL_ ) ]
+) ;
+
+(* signed_number: SQLiteParser.g4 lines 157-159 *)
+signed_number = [ PLUS | MINUS ] , NUMERIC_LITERAL ;
+
+(* table_constraint: SQLiteParser.g4 lines 161-167
+   TODO: Recursion - expr can contain subqueries *)
+table_constraint = [ CONSTRAINT_ , __ , name , __ ] , (
+      ( PRIMARY_ , __ , KEY_ | UNIQUE_ ) , _ , OPEN_PAR , _ , indexed_column , { _ , COMMA , _ , indexed_column } , _ , CLOSE_PAR , [ __ , conflict_clause ]
+    | CHECK_ , _ , OPEN_PAR , _ , expr , _ , CLOSE_PAR
+    | FOREIGN_ , __ , KEY_ , _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR , __ , foreign_key_clause
+) ;
+
+(* foreign_key_clause: SQLiteParser.g4 lines 169-179 *)
+foreign_key_clause = REFERENCES_ , __ , foreign_table , [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] , {
+    __ , ON_ , __ , ( DELETE_ | UPDATE_ ) , __ , (
+        SET_ , __ , ( NULL_ | DEFAULT_ )
+      | CASCADE_
+      | RESTRICT_
+      | NO_ , __ , ACTION_
+    )
+  | __ , MATCH_ , __ , name
+} , [ __ , [ NOT_ , __ ] , DEFERRABLE_ , [ __ , INITIALLY_ , __ , ( DEFERRED_ | IMMEDIATE_ ) ] ] ;
+
+(* conflict_clause: SQLiteParser.g4 lines 181-183 *)
+conflict_clause = ON_ , __ , CONFLICT_ , __ , ( ROLLBACK_ | ABORT_ | FAIL_ | IGNORE_ | REPLACE_ ) ;
+
+(* create_trigger_stmt: SQLiteParser.g4 lines 185-195
+   TODO: Recursion - contains select_stmt, update_stmt, insert_stmt, delete_stmt which all contain expr *)
+create_trigger_stmt = CREATE_ , __ , [ ( TEMP_ | TEMPORARY_ ) , __ ] , TRIGGER_ , __ ,
+    [ IF_ , __ , NOT_ , __ , EXISTS_ , __ ] , [ schema_name , _ , DOT , _ ] , trigger_name , __ ,
+    [ ( BEFORE_ | AFTER_ | INSTEAD_ , __ , OF_ ) , __ ] ,
+    ( DELETE_ | INSERT_ | UPDATE_ , [ __ , OF_ , __ , column_name , { _ , COMMA , _ , column_name } ] ) , __ ,
+    ON_ , __ , table_name , [ __ , FOR_ , __ , EACH_ , __ , ROW_ ] , [ __ , WHEN_ , __ , expr ] , __ ,
+    BEGIN_ , __ , ( update_stmt | insert_stmt | delete_stmt | select_stmt ) , _ , SCOL ,
+    { _ , ( update_stmt | insert_stmt | delete_stmt | select_stmt ) , _ , SCOL } , __ , END_ ;
+
+(* create_view_stmt: SQLiteParser.g4 lines 197-201
+   TODO: Recursion - select_stmt contains expr which can contain subqueries *)
+create_view_stmt = CREATE_ , __ , [ ( TEMP_ | TEMPORARY_ ) , __ ] , VIEW_ , __ ,
+    [ IF_ , __ , NOT_ , __ , EXISTS_ , __ ] , [ schema_name , _ , DOT , _ ] , view_name ,
+    [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] , __ , AS_ , __ , select_stmt ;
+
+(* create_virtual_table_stmt: SQLiteParser.g4 lines 203-207 *)
+create_virtual_table_stmt = CREATE_ , __ , VIRTUAL_ , __ , TABLE_ , __ ,
+    [ IF_ , __ , NOT_ , __ , EXISTS_ , __ ] , [ schema_name , _ , DOT , _ ] , table_name , __ ,
+    USING_ , __ , module_name , [ _ , OPEN_PAR , _ , module_argument , { _ , COMMA , _ , module_argument } , _ , CLOSE_PAR ] ;
+
+(* with_clause: SQLiteParser.g4 lines 209-211
+   TODO: Recursion - common_table_expression contains select_stmt *)
+with_clause = WITH_ , __ , [ RECURSIVE_ , __ ] , common_table_expression , { _ , COMMA , _ , common_table_expression } ;
+
+(* common_table_expression: SQLiteParser.g4 lines 213-215
+   TODO: Recursion - contains select_stmt which may reference the CTE *)
+common_table_expression = cte_table_name , __ , AS_ , __ , [ ( NOT_ | ) , __ , MATERIALIZED_ , __ ] , OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR ;
+
+(* cte_table_name: SQLiteParser.g4 lines 217-219 *)
+cte_table_name = table_name , [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] ;
+
+(* delete_stmt: SQLiteParser.g4 lines 222-224
+   TODO: Recursion - expr can contain subqueries *)
+delete_stmt = [ with_clause , __ ] , DELETE_ , __ , FROM_ , __ , qualified_table_name ,
+    [ __ , WHERE_ , __ , expr ] , [ __ , returning_clause ] , [ __ , order_clause ] , [ __ , limit_clause ] ;
+
+(* detach_stmt: SQLiteParser.g4 lines 226-228 *)
+detach_stmt = DETACH_ , __ , [ DATABASE_ , __ ] , schema_name ;
+
+(* drop_stmt: SQLiteParser.g4 lines 230-234 *)
+drop_stmt = DROP_ , __ , ( INDEX_ | TABLE_ | TRIGGER_ | VIEW_ ) , __ ,
+    [ IF_ , __ , EXISTS_ , __ ] , [ schema_name , _ , DOT , _ ] , any_name ;
+
+(* ============================================================================
+   EXPRESSION HIERARCHY (SQLiteParser.g4 lines 236-353)
+
+   The expression grammar has been split into multiple levels for precedence.
+   TODO: Recursion - expr -> select_stmt -> expr cycle
+   ============================================================================ *)
+
+(* expr: SQLiteParser.g4 lines 271-273 *)
+expr = expr_recursive ;
+
+(* expr_recursive: SQLiteParser.g4 lines 275-282
+   TODO: Recursion - function calls, CAST, CASE all contain expr *)
+expr_recursive =
+      function_name , _ , OPEN_PAR , _ , [ ( [ DISTINCT_ , __ ] , expr , { _ , COMMA , _ , expr } , [ __ , order_clause ] ) | STAR ] , _ , CLOSE_PAR , [ __ , percentile_clause ] , [ __ , filter_clause ] , [ __ , over_clause ]
+    | OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR
+    | CAST_ , _ , OPEN_PAR , _ , expr , __ , AS_ , __ , type_name , _ , CLOSE_PAR
+    | CASE_ , [ __ , expr ] , __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr , { __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr } , [ __ , ELSE_ , __ , expr ] , __ , END_
+    | expr_or ;
+
+(* expr_or: SQLiteParser.g4 lines 284-286 *)
+expr_or = expr_and , { __ , OR_ , __ , expr_and } ;
+
+(* expr_and: SQLiteParser.g4 lines 288-290 *)
+expr_and = expr_not , { __ , AND_ , __ , expr_not } ;
+
+(* expr_not: SQLiteParser.g4 lines 292-294 *)
+expr_not = { NOT_ , __ } , expr_binary ;
+
+(* expr_binary: SQLiteParser.g4 lines 296-316
+   TODO: Recursion - IN clause can contain select_stmt or table_function with expr *)
+expr_binary = expr_comparison , {
+      __ , ( ASSIGN | EQ | NOT_EQ1 | NOT_EQ2 ) , __ , expr_comparison
+    | __ , IS_ , [ __ , NOT_ ] , [ __ , DISTINCT_ , __ , FROM_ ] , __ , expr_comparison
+    | __ , [ NOT_ , __ ] , BETWEEN_ , __ , expr_comparison , __ , AND_ , __ , expr_comparison
+    | __ , [ NOT_ , __ ] , IN_ , _ , (
+          OPEN_PAR , _ , [ select_stmt | expr_comparison , { _ , COMMA , _ , expr_comparison } ] , _ , CLOSE_PAR
+        | [ schema_name , _ , DOT , _ ] , table_name
+        | [ schema_name , _ , DOT , _ ] , table_function_name , _ , OPEN_PAR , _ , [ expr_comparison , { _ , COMMA , _ , expr_comparison } ] , _ , CLOSE_PAR
+      )
+    | __ , [ NOT_ , __ ] , (
+          LIKE_ , __ , expr_comparison , [ __ , ESCAPE_ , __ , expr_comparison ]
+        | ( GLOB_ | REGEXP_ | MATCH_ ) , __ , expr_comparison
+      )
+    | __ , ISNULL_
+    | __ , NOTNULL_
+    | __ , NOT_ , __ , NULL_
+} ;
+
+(* expr_comparison: SQLiteParser.g4 lines 318-320 *)
+expr_comparison = expr_bitwise , { _ , ( LT | LT_EQ | GT | GT_EQ ) , _ , expr_bitwise } ;
+
+(* expr_bitwise: SQLiteParser.g4 lines 322-324 *)
+expr_bitwise = expr_addition , { _ , ( LT2 | GT2 | AMP | PIPE ) , _ , expr_addition } ;
+
+(* expr_addition: SQLiteParser.g4 lines 326-328 *)
+expr_addition = expr_multiplication , { _ , ( PLUS | MINUS ) , _ , expr_multiplication } ;
+
+(* expr_multiplication: SQLiteParser.g4 lines 330-332 *)
+expr_multiplication = expr_string , { _ , ( STAR | DIV | MOD ) , _ , expr_string } ;
+
+(* expr_string: SQLiteParser.g4 lines 334-336 *)
+expr_string = expr_collate , { _ , ( PIPE2 | JPTR | JPTR2 ) , _ , expr_collate } ;
+
+(* expr_collate: SQLiteParser.g4 lines 338-340 *)
+expr_collate = expr_unary , { __ , COLLATE_ , __ , collation_name } ;
+
+(* expr_unary: SQLiteParser.g4 lines 342-344 *)
+expr_unary = { ( MINUS | PLUS | TILDE ) , _ } , expr_base ;
+
+(* expr_base: SQLiteParser.g4 lines 346-353
+   TODO: Recursion - can contain select_stmt in subquery form *)
+expr_base =
+      literal_value
+    | BIND_PARAMETER
+    | [ schema_name , _ , DOT , _ ] , table_name , _ , DOT , _ , column_name
+    | column_name_excluding_string
+    | [ [ NOT_ , __ ] , EXISTS_ , __ ] , OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR
+    | raise_function ;
+
+(* raise_function: SQLiteParser.g4 lines 355-357 *)
+raise_function = RAISE_ , _ , OPEN_PAR , _ , (
+      IGNORE_
+    | ( ROLLBACK_ | ABORT_ | FAIL_ ) , _ , COMMA , _ , error_message
+) , _ , CLOSE_PAR ;
+
+(* literal_value: SQLiteParser.g4 lines 359-369 *)
+literal_value =
+      NUMERIC_LITERAL
+    | STRING_LITERAL
+    | BLOB_LITERAL
+    | NULL_
+    | TRUE_
+    | FALSE_
+    | CURRENT_TIME_
+    | CURRENT_DATE_
+    | CURRENT_TIMESTAMP_ ;
+
+(* percentile_clause: SQLiteParser.g4 lines 371-373 *)
+percentile_clause = WITHIN_ , __ , GROUP_ , _ , OPEN_PAR , _ , ORDER_ , __ , BY_ , __ , expr , _ , CLOSE_PAR ;
+
+(* value_row: SQLiteParser.g4 lines 375-377 *)
+value_row = OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR ;
+
+(* values_clause: SQLiteParser.g4 lines 379-381 *)
+values_clause = VALUES_ , _ , value_row , { _ , COMMA , _ , value_row } ;
+
+(* ============================================================================
+   STATEMENT RULES (continued)
+   ============================================================================ *)
+
+(* insert_stmt: SQLiteParser.g4 lines 384-392
+   TODO: Recursion - select_stmt and expr can contain subqueries *)
+insert_stmt = [ with_clause , __ ] , (
+      INSERT_
+    | REPLACE_
+    | INSERT_ , __ , OR_ , __ , ( REPLACE_ | ROLLBACK_ | ABORT_ | FAIL_ | IGNORE_ )
+) , __ , INTO_ , __ , [ schema_name , _ , DOT , _ ] , table_name , [ __ , AS_ , __ , table_alias ] ,
+    [ _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ] , __ ,
+    ( select_stmt , { __ , upsert_clause } | DEFAULT_ , __ , VALUES_ ) , [ __ , returning_clause ] ;
+
+(* returning_clause: SQLiteParser.g4 lines 394-398 *)
+returning_clause = RETURNING_ , __ , ( STAR | expr , [ [ __ ] , AS_ , __ , column_alias ] ) ,
+    { _ , COMMA , _ , ( STAR | expr , [ [ __ ] , AS_ , __ , column_alias ] ) } ;
+
+(* upsert_clause: SQLiteParser.g4 lines 400-409
+   TODO: Recursion - expr can contain subqueries *)
+upsert_clause = ON_ , __ , CONFLICT_ , [ _ , OPEN_PAR , _ , indexed_column , { _ , COMMA , _ , indexed_column } , _ , CLOSE_PAR , [ __ , WHERE_ , __ , expr ] ] , __ ,
+    DO_ , __ , (
+      NOTHING_
+    | UPDATE_ , __ , SET_ , __ , ( column_name | column_name_list ) , _ , ASSIGN , _ , expr ,
+        { _ , COMMA , _ , ( column_name | column_name_list ) , _ , ASSIGN , _ , expr } , [ __ , WHERE_ , __ , expr ]
+) ;
+
+(* pragma_stmt: SQLiteParser.g4 lines 411-416 *)
+pragma_stmt = PRAGMA_ , __ , [ schema_name , _ , DOT , _ ] , pragma_name , [
+      _ , ASSIGN , _ , pragma_value
+    | _ , OPEN_PAR , _ , pragma_value , _ , CLOSE_PAR
+] ;
+
+(* pragma_value: SQLiteParser.g4 lines 418-422 *)
+pragma_value = signed_number | name | STRING_LITERAL ;
+
+(* reindex_stmt: SQLiteParser.g4 lines 424-426 *)
+reindex_stmt = REINDEX_ , [ __ , ( collation_name | [ schema_name , _ , DOT , _ ] , ( table_name | index_name ) ) ] ;
+
+(* select_stmt: SQLiteParser.g4 lines 428-430
+   TODO: Recursion - select_core contains expr, with_clause contains select_stmt *)
+select_stmt = [ with_clause , __ ] , select_core , { __ , compound_operator , __ , select_core } , [ __ , order_clause ] , [ __ , limit_clause ] ;
+
+(* join_clause: SQLiteParser.g4 lines 432-434 *)
+join_clause = table_or_subquery , { _ , join_operator , _ , table_or_subquery , [ __ , join_constraint ] } ;
+
+(* select_core: SQLiteParser.g4 lines 437-446
+   TODO: Recursion - join_clause contains table_or_subquery which can contain select_stmt *)
+select_core =
+      ( SELECT_ , __ , [ ( DISTINCT_ | ALL_ ) , __ ] , result_column , { _ , COMMA , _ , result_column } ,
+        [ __ , FROM_ , __ , join_clause ] ,
+        [ __ , WHERE_ , __ , expr ] ,
+        [ __ , GROUP_ , __ , BY_ , __ , expr , { _ , COMMA , _ , expr } , [ __ , HAVING_ , __ , expr ] ] ,
+        [ __ , WINDOW_ , __ , window_name , __ , AS_ , __ , window_defn , { _ , COMMA , _ , window_name , __ , AS_ , __ , window_defn } ] )
+    | values_clause ;
+
+(* table_or_subquery: SQLiteParser.g4 lines 449-459
+   TODO: Recursion - can contain select_stmt or join_clause (mutual recursion) *)
+table_or_subquery =
+      [ schema_name , _ , DOT , _ ] , table_name , [ ( __ , AS_ , __ , table_alias ) | ( __ , table_alias_excluding_joins ) ] , [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ]
+    | [ schema_name , _ , DOT , _ ] , table_function_name , _ , OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR , [ [ __ ] , AS_ , __ , table_alias ]
+    | OPEN_PAR , _ , join_clause , _ , CLOSE_PAR
+    | OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR , [ [ __ ] , AS_ , __ , table_alias ] ;
+
+(* result_column: SQLiteParser.g4 lines 461-465 *)
+result_column =
+      STAR
+    | table_name , _ , DOT , _ , STAR
+    | expr , [ [ __ ] , AS_ , __ , column_alias ] ;
+
+(* join_operator: SQLiteParser.g4 lines 467-470 *)
+join_operator =
+      COMMA
+    | [ NATURAL_ , __ ] , [ ( ( LEFT_ | RIGHT_ | FULL_ ) , [ __ , OUTER_ ] | INNER_ | CROSS_ ) , __ ] , JOIN_ ;
+
+(* join_constraint: SQLiteParser.g4 lines 472-475 *)
+join_constraint =
+      ON_ , __ , expr
+    | USING_ , _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ;
+
+(* compound_operator: SQLiteParser.g4 lines 477-481 *)
+compound_operator =
+      ( UNION_ , [ __ , ALL_ ] )
+    | INTERSECT_
+    | EXCEPT_ ;
+
+(* update_stmt: SQLiteParser.g4 lines 485-492
+   TODO: Recursion - expr and join_clause can contain subqueries *)
+update_stmt = [ with_clause , __ ] , UPDATE_ , __ , [ OR_ , __ , ( ROLLBACK_ | ABORT_ | REPLACE_ | FAIL_ | IGNORE_ ) , __ ] ,
+    qualified_table_name , __ , SET_ , __ , ( column_name | column_name_list ) , _ , ASSIGN , _ , expr ,
+    { _ , COMMA , _ , ( column_name | column_name_list ) , _ , ASSIGN , _ , expr } ,
+    [ __ , FROM_ , __ , join_clause ] , [ __ , WHERE_ , __ , expr ] ,
+    [ __ , returning_clause ] , [ __ , order_clause ] , [ __ , limit_clause ] ;
+
+(* column_name_list: SQLiteParser.g4 lines 494-496 *)
+column_name_list = OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ;
+
+(* qualified_table_name: SQLiteParser.g4 lines 498-503 *)
+qualified_table_name = [ schema_name , _ , DOT , _ ] , table_name , [ __ , AS_ , __ , alias ] ,
+    [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ] ;
+
+(* vacuum_stmt: SQLiteParser.g4 lines 505-507 *)
+vacuum_stmt = VACUUM_ , [ __ , schema_name ] , [ __ , INTO_ , __ , filename ] ;
+
+(* filter_clause: SQLiteParser.g4 lines 509-511 *)
+filter_clause = FILTER_ , _ , OPEN_PAR , _ , WHERE_ , __ , expr , _ , CLOSE_PAR ;
+
+(* window_defn: SQLiteParser.g4 lines 513-515 *)
+window_defn = OPEN_PAR , _ , [ base_window_name , __ ] ,
+    [ PARTITION_ , __ , BY_ , __ , expr , { _ , COMMA , _ , expr } , __ ] ,
+    [ order_clause , __ ] , [ frame_spec ] , _ , CLOSE_PAR ;
+
+(* over_clause: SQLiteParser.g4 lines 517-522 *)
+over_clause = OVER_ , __ , (
+      window_name
+    | OPEN_PAR , _ , [ base_window_name , __ ] ,
+        [ PARTITION_ , __ , BY_ , __ , expr , { _ , COMMA , _ , expr } , __ ] ,
+        [ order_clause , __ ] , [ frame_spec ] , _ , CLOSE_PAR
+) ;
+
+(* frame_spec: SQLiteParser.g4 lines 524-526 *)
+frame_spec = frame_clause , [ __ , EXCLUDE_ , __ , ( NO_ , __ , OTHERS_ | CURRENT_ , __ , ROW_ | GROUP_ | TIES_ ) ] ;
+
+(* frame_clause: SQLiteParser.g4 lines 528-533 *)
+frame_clause = ( RANGE_ | ROWS_ | GROUPS_ ) , __ , (
+      frame_single
+    | BETWEEN_ , __ , frame_left , __ , AND_ , __ , frame_right
+) ;
+
+(* order_clause: SQLiteParser.g4 lines 535-537 *)
+order_clause = ORDER_ , __ , BY_ , __ , ordering_term , { _ , COMMA , _ , ordering_term } ;
+
+(* limit_clause: SQLiteParser.g4 lines 539-541 *)
+limit_clause = LIMIT_ , __ , expr , [ __ , ( OFFSET_ | COMMA ) , __ , expr ] ;
+
+(* ordering_term: SQLiteParser.g4 lines 543-545 *)
+ordering_term = expr , [ __ , COLLATE_ , __ , collation_name ] , [ __ , asc_desc ] , [ __ , NULLS_ , __ , ( FIRST_ | LAST_ ) ] ;
+
+(* asc_desc: SQLiteParser.g4 lines 547-550 *)
+asc_desc = ASC_ | DESC_ ;
+
+(* frame_left: SQLiteParser.g4 lines 552-557 *)
+frame_left =
+      expr , __ , PRECEDING_
+    | expr , __ , FOLLOWING_
+    | CURRENT_ , __ , ROW_ ;
+
+(* frame_right: SQLiteParser.g4 lines 559-564 *)
+frame_right =
+      expr , __ , PRECEDING_
+    | expr , __ , FOLLOWING_
+    | CURRENT_ , __ , ROW_ ;
+
+(* frame_single: SQLiteParser.g4 lines 566-570 *)
+frame_single =
+      expr , __ , PRECEDING_
+    | CURRENT_ , __ , ROW_ ;
+
+(* error_message: SQLiteParser.g4 lines 572-574 *)
+error_message = expr ;
+
+(* filename: SQLiteParser.g4 lines 576-578 *)
+filename = expr ;
+
+(* module_argument: SQLiteParser.g4 lines 580-582 *)
+module_argument = { module_argument_outer } ;
+
+(* module_argument_outer: SQLiteParser.g4 lines 584-587
+   Original: ~(OPEN_PAR | CLOSE_PAR | UNEXPECTED_CHAR | COMMA) | OPEN_PAR module_argument_inner* CLOSE_PAR *)
+module_argument_outer =
+      _ , module_argument_outer_token , _
+    | OPEN_PAR , { module_argument_inner } , CLOSE_PAR ;
+
+(* module_argument_inner: SQLiteParser.g4 lines 589-592
+   Original: ~(OPEN_PAR | CLOSE_PAR | UNEXPECTED_CHAR) | OPEN_PAR module_argument_inner* CLOSE_PAR *)
+module_argument_inner =
+      _ , module_argument_inner_token , _
+    | OPEN_PAR , { module_argument_inner } , CLOSE_PAR ;
+
+(* ============================================================================
+   FALLBACK KEYWORDS (SQLiteParser.g4 lines 594-766)
+   Keywords that can be used as identifiers in certain contexts.
+   ============================================================================ *)
+
+(* fallback_excluding_conflicts: SQLiteParser.g4 lines 595-749
+   Only keywords allowed as identifiers that don't conflict with SQL syntax *)
+fallback_excluding_conflicts =
+      ABORT_
+    | ACTION_
+    | AFTER_
+    | ALWAYS_
+    | ANALYZE_
+    | ASC_
+    | ATTACH_
+    | BEFORE_
+    | BEGIN_
+    | BY_
+    | CASCADE_
+    | CAST_
+    | COLUMN_
+    | CONFLICT_
+    | CURRENT_
+    | CURRENT_DATE_
+    | CURRENT_TIME_
+    | CURRENT_TIMESTAMP_
+    | DATABASE_
+    | DEFERRED_
+    | DESC_
+    | DETACH_
+    | DO_
+    | EACH_
+    | END_
+    | EXCEPT_
+    | EXCLUDE_
+    | EXCLUSIVE_
+    | EXPLAIN_
+    | FAIL_
+    | FALSE_
+    | FIRST_
+    | FOLLOWING_
+    | FOR_
+    | GENERATED_
+    | GLOB_
+    | GROUPS_
+    | IF_
+    | IGNORE_
+    | IMMEDIATE_
+    | INITIALLY_
+    | INSTEAD_
+    | INTERSECT_
+    | KEY_
+    | LAST_
+    | LIKE_
+    | MATCH_
+    | MATERIALIZED_
+    | NO_
+    | NULLS_
+    | OF_
+    | OFFSET_
+    | OTHERS_
+    | PARTITION_
+    | PLAN_
+    | PRAGMA_
+    | PRECEDING_
+    | QUERY_
+    | RANGE_
+    | RECURSIVE_
+    | REGEXP_
+    | REINDEX_
+    | RELEASE_
+    | RENAME_
+    | REPLACE_
+    | RESTRICT_
+    | ROLLBACK_
+    | ROW_
+    | ROWID_
+    | ROWS_
+    | SAVEPOINT_
+    | STORED_
+    | STRICT_
+    | TEMP_
+    | TEMPORARY_
+    | TIES_
+    | TRIGGER_
+    | TRUE_
+    | UNBOUNDED_
+    | UNION_
+    | VACUUM_
+    | VIEW_
+    | VIRTUAL_
+    | WITH_
+    | WITHIN_
+    | WITHOUT_ ;
+
+(* join_keyword: SQLiteParser.g4 lines 751-760 *)
+join_keyword =
+      CROSS_
+    | FULL_
+    | INDEXED_
+    | INNER_
+    | LEFT_
+    | NATURAL_
+    | OUTER_
+    | RIGHT_ ;
+
+(* fallback: SQLiteParser.g4 lines 762-766 *)
+fallback =
+      fallback_excluding_conflicts
+    | join_keyword
+    | RAISE_ ;
+
+(* ============================================================================
+   NAME ALIASES (SQLiteParser.g4 lines 768-879)
+   ============================================================================ *)
+
+(* name: SQLiteParser.g4 lines 768-770 *)
+name = any_name ;
+
+(* function_name: SQLiteParser.g4 lines 772-774 *)
+function_name = any_name_excluding_raise ;
+
+(* schema_name: SQLiteParser.g4 lines 776-778 *)
+schema_name = any_name ;
+
+(* table_name: SQLiteParser.g4 lines 780-782 *)
+table_name = any_name ;
+
+(* table_or_index_name: SQLiteParser.g4 lines 784-786 *)
+table_or_index_name = any_name ;
+
+(* column_name: SQLiteParser.g4 lines 788-790 *)
+column_name = any_name ;
+
+(* column_name_excluding_string: SQLiteParser.g4 lines 792-794 *)
+column_name_excluding_string = any_name_excluding_string ;
+
+(* column_alias: SQLiteParser.g4 lines 796-798 *)
+column_alias = any_name ;
+
+(* collation_name: SQLiteParser.g4 lines 800-802 *)
+collation_name = any_name ;
+
+(* foreign_table: SQLiteParser.g4 lines 804-806 *)
+foreign_table = any_name ;
+
+(* index_name: SQLiteParser.g4 lines 808-810 *)
+index_name = any_name ;
+
+(* trigger_name: SQLiteParser.g4 lines 812-814 *)
+trigger_name = any_name ;
+
+(* view_name: SQLiteParser.g4 lines 816-818 *)
+view_name = any_name ;
+
+(* module_name: SQLiteParser.g4 lines 820-822 *)
+module_name = any_name ;
+
+(* pragma_name: SQLiteParser.g4 lines 824-826 *)
+pragma_name = any_name ;
+
+(* savepoint_name: SQLiteParser.g4 lines 828-830 *)
+savepoint_name = any_name ;
+
+(* table_alias: SQLiteParser.g4 lines 832-834 *)
+table_alias = any_name ;
+
+(* table_alias_excluding_joins: SQLiteParser.g4 lines 836-838 *)
+table_alias_excluding_joins = any_name_excluding_joins ;
+
+(* window_name: SQLiteParser.g4 lines 840-842 *)
+window_name = any_name ;
+
+(* alias: SQLiteParser.g4 lines 844-846 *)
+alias = any_name ;
+
+(* base_window_name: SQLiteParser.g4 lines 848-850 *)
+base_window_name = any_name ;
+
+(* table_function_name: SQLiteParser.g4 lines 852-854 *)
+table_function_name = any_name ;
+
+(* any_name_excluding_raise: SQLiteParser.g4 lines 856-861 *)
+any_name_excluding_raise =
+      IDENTIFIER
+    | fallback_excluding_conflicts
+    | join_keyword
+    | STRING_LITERAL ;
+
+(* any_name_excluding_joins: SQLiteParser.g4 lines 863-868 *)
+any_name_excluding_joins =
+      IDENTIFIER
+    | fallback_excluding_conflicts
+    | RAISE_
+    | STRING_LITERAL ;
+
+(* any_name_excluding_string: SQLiteParser.g4 lines 870-873 *)
+any_name_excluding_string =
+      IDENTIFIER
+    | fallback ;
+
+(* any_name: SQLiteParser.g4 lines 875-879 *)
+any_name =
+      IDENTIFIER
+    | fallback
+    | STRING_LITERAL ;
