@@ -98,6 +98,49 @@ let chaotic = generator.generate_invalid(Temperature::CHAOS).unwrap();   // maxi
 let custom = generator.generate_invalid(Temperature::new(0.3)).unwrap();
 ```
 
+### Reducing Failed Generation
+
+For complex recursive grammars, the generator may hit depth limits and fail with `MaxDepthExceeded`. Here are strategies to reduce failed generations:
+
+#### 1. Add terminal fallbacks to recursive rules
+
+If a rule recurses through many levels before reaching terminals, add a direct terminal alternative:
+
+```ebnf
+(* Before - must traverse 12 rules to reach a literal *)
+expr = expr_binary ;
+expr_binary = expr_unary , [ op , expr_unary ] ;
+(* ... many intermediate rules ... *)
+expr_base = literal | identifier ;
+
+(* After - add fallback at the top level *)
+expr = expr_binary | literal ;
+```
+
+#### 2. Increase max_depth for deep grammars
+
+```rust
+let mut generator = Generator::builder(&grammar)
+    .max_depth(1000)  // Default is 500
+    .build();
+```
+
+#### 3. Increase retry attempts
+
+```rust
+let mut generator = Generator::builder(&grammar)
+    .max_generation_attempts(20)  // Default is 10
+    .build();
+```
+
+#### 4. Use the fuzzing preset for complex grammars
+
+```rust
+use ebnf_generator::GeneratorConfig;
+
+let config = GeneratorConfig::fuzzing();  // max_depth: 1000, attempts: 20
+```
+
 ## Benchmarks
 
 Run benchmarks with:

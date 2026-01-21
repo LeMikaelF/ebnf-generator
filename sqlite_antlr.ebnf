@@ -491,7 +491,8 @@ expr_recursive =
     | ( OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR )
     | ( CAST_ , _ , OPEN_PAR , _ , expr , __ , AS_ , __ , type_name , _ , CLOSE_PAR )
     | ( CASE_ , [ __ , expr ] , __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr , { __ , WHEN_ , __ , expr , __ , THEN_ , __ , expr } , [ __ , ELSE_ , __ , expr ] , __ , END_ )
-    | expr_or ;
+    | expr_or
+    | literal_value ;
 
 (* expr_or: SQLiteParser.g4 lines 284-286 *)
 expr_or = expr_and , { __ , OR_ , __ , expr_and } ;
@@ -550,7 +551,9 @@ expr_base =
     | BIND_PARAMETER
     | [ schema_name , _ , DOT , _ ] , table_name , _ , DOT , _ , column_name
     | column_name_excluding_string
-    | [ [ NOT_ , __ ] , EXISTS_ , __ ] , OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR
+    | ( OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR )
+    | ( EXISTS_ , __ , OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR )
+    | ( NOT_ , __ , EXISTS_ , __ , OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR )
     | raise_function ;
 
 (* raise_function: SQLiteParser.g4 lines 355-357 *)
@@ -778,7 +781,6 @@ fallback_excluding_conflicts =
     | BEGIN_
     | BY_
     | CASCADE_
-    | CAST_
     | COLUMN_
     | CONFLICT_
     | CURRENT_

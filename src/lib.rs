@@ -732,13 +732,15 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     }
 
     /// Internal buffer-passing generation method for better performance.
-    /// When depth exceeds max_depth, silently truncates (produces empty output for that subtree)
-    /// rather than failing, ensuring generation always succeeds.
+    /// When depth exceeds max_depth, returns MaxDepthExceeded error.
+    /// The generate() method will retry up to max_generation_attempts times.
     #[inline]
     fn generate_node_into(&mut self, node: &Node, depth: usize, buf: &mut String) -> Result<(), GeneratorError> {
-        // Soft depth limit: truncate instead of failing (like abnfgen)
         if depth > self.config.max_depth {
-            return Ok(());
+            return Err(GeneratorError::MaxDepthExceeded {
+                depth_reached: depth,
+                max_depth: self.config.max_depth,
+            });
         }
 
         match node {
@@ -2211,9 +2213,9 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
         }
 
         #[test]
-        fn max_depth_truncates_instead_of_failing() {
+        fn max_depth_returns_error() {
             // Use a very simple recursive grammar that will definitely exceed depth 5
-            // With the new abnfgen-style behavior, this truncates instead of failing
+            // This should fail with MaxDepthExceeded after exhausting retries
             let grammar = ebnf::get_grammar(r#"a = a ;"#).unwrap();
             let config = GeneratorConfig {
                 max_depth: 5,
@@ -2222,9 +2224,8 @@ digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
             };
             let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
             let result = generator.generate();
-            // Should succeed with truncated (empty) output instead of failing
-            assert!(result.is_ok());
-            assert!(result.unwrap().is_empty());
+            // Should fail with MaxDepthExceeded since the grammar is infinitely recursive
+            assert!(matches!(result, Err(GeneratorError::MaxDepthExceeded { .. })));
         }
 
         #[test]
