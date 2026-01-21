@@ -71,6 +71,8 @@ fn validate_sql(conn: &Connection, sql: &str) -> Result<(), String> {
                 || err_str.contains("window")  // Window function errors
                 || err_str.contains("ORDER BY clause")  // ORDER BY errors
                 || err_str.contains("GROUP BY clause")  // GROUP BY errors
+                || err_str.contains("cannot join using column")  // Column doesn't exist for USING
+                || err_str.contains("row value misused")  // Row values in scalar contexts
             {
                 Ok(()) // Semantic error - syntax is valid
             } else {

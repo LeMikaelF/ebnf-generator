@@ -388,10 +388,11 @@ table_options = ( WITHOUT_ , __ , ROWID_ | STRICT_ ) , { _ , COMMA , _ , ( WITHO
 column_def = column_name , [ __ , type_name ] , { __ , column_constraint } ;
 
 (* type_name: SQLiteParser.g4 lines 138-143
-   NOTE: Uses name_for_types to avoid invalid type names like CROSS, FULL, NATURAL *)
+   NOTE: Uses name_for_types to avoid invalid type names like CROSS, FULL, NATURAL
+   NOTE: Explicit parentheses added to ensure correct alternation parsing *)
 type_name = name_for_types , { __ , name_for_types } , [
-    _ , OPEN_PAR , _ , signed_number , _ , CLOSE_PAR
-  | _ , OPEN_PAR , _ , signed_number , _ , COMMA , _ , signed_number , _ , CLOSE_PAR
+    ( _ , OPEN_PAR , _ , signed_number , _ , CLOSE_PAR )
+  | ( _ , OPEN_PAR , _ , signed_number , _ , COMMA , _ , signed_number , _ , CLOSE_PAR )
 ] ;
 
 (* column_constraint: SQLiteParser.g4 lines 145-155
@@ -511,7 +512,7 @@ expr_not = ( { NOT_ , __ } , expr_binary ) | literal_value ;
 
 (* expr_binary: SQLiteParser.g4 lines 296-316
    TODO: Recursion - IN clause can contain select_stmt or table_function with expr *)
-expr_binary = expr_comparison , {
+expr_binary = ( expr_comparison , {
       __ , ( ASSIGN | EQ | NOT_EQ1 | NOT_EQ2 ) , __ , expr_comparison
     | __ , IS_ , [ __ , NOT_ ] , [ __ , DISTINCT_ , __ , FROM_ ] , __ , expr_comparison
     | __ , [ NOT_ , __ ] , BETWEEN_ , __ , expr_comparison , __ , AND_ , __ , expr_comparison
@@ -527,19 +528,19 @@ expr_binary = expr_comparison , {
     | __ , ISNULL_
     | __ , NOTNULL_
     | __ , NOT_ , __ , NULL_
-} ;
+} ) | literal_value ;
 
 (* expr_comparison: SQLiteParser.g4 lines 318-320 *)
-expr_comparison = expr_bitwise , { _ , ( LT | LT_EQ | GT | GT_EQ ) , _ , expr_bitwise } ;
+expr_comparison = ( expr_bitwise , { _ , ( LT | LT_EQ | GT | GT_EQ ) , _ , expr_bitwise } ) | literal_value ;
 
 (* expr_bitwise: SQLiteParser.g4 lines 322-324 *)
-expr_bitwise = expr_addition , { _ , ( LT2 | GT2 | AMP | PIPE ) , _ , expr_addition } ;
+expr_bitwise = ( expr_addition , { _ , ( LT2 | GT2 | AMP | PIPE ) , _ , expr_addition } ) | literal_value ;
 
 (* expr_addition: SQLiteParser.g4 lines 326-328 *)
-expr_addition = expr_multiplication , { _ , ( PLUS | MINUS ) , _ , expr_multiplication } ;
+expr_addition = ( expr_multiplication , { _ , ( PLUS | MINUS ) , _ , expr_multiplication } ) | literal_value ;
 
 (* expr_multiplication: SQLiteParser.g4 lines 330-332 *)
-expr_multiplication = expr_string , { _ , ( STAR | DIV | MOD ) , _ , expr_string } ;
+expr_multiplication = ( expr_string , { _ , ( STAR | DIV | MOD ) , _ , expr_string } ) | literal_value ;
 
 (* expr_string: SQLiteParser.g4 lines 334-336 *)
 expr_string = expr_collate , { _ , ( PIPE2 | JPTR | JPTR2 ) , _ , expr_collate } ;
@@ -663,9 +664,9 @@ select_core = select_core_select | values_clause ;
    NOTE: Uses safe identifier variants to avoid invalid identifiers in FROM clauses
    NOTE: Split into explicit alternatives to ensure proper whitespace around aliases *)
 table_or_subquery =
-      ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , __ , AS_ , __ , table_alias_safe , [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ] )
-    | ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , __ , table_alias_safe , [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ] )
-    | ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ] )
+      ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , __ , AS_ , __ , table_alias_safe , [ __ , ( ( INDEXED_ , __ , BY_ , __ , index_name ) | ( NOT_ , __ , INDEXED_ ) ) ] )
+    | ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , __ , table_alias_safe , [ __ , ( ( INDEXED_ , __ , BY_ , __ , index_name ) | ( NOT_ , __ , INDEXED_ ) ) ] )
+    | ( [ schema_name_safe , _ , DOT , _ ] , table_name_for_from , [ __ , ( ( INDEXED_ , __ , BY_ , __ , index_name ) | ( NOT_ , __ , INDEXED_ ) ) ] )
     | ( [ schema_name_safe , _ , DOT , _ ] , preset_table_function , _ , OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR , [ __ , AS_ , __ , table_alias_safe ] )
     | ( OPEN_PAR , _ , join_clause , _ , CLOSE_PAR )
     | ( OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR , [ __ , AS_ , __ , table_alias_safe ] ) ;
@@ -683,10 +684,11 @@ join_operator =
       COMMA
     | ( [ NATURAL_ , __ ] , [ ( ( ( LEFT_ | RIGHT_ | FULL_ ) , __ , [ OUTER_ , __ ] ) | ( INNER_ , __ ) | ( CROSS_ , __ ) ) ] , JOIN_ ) ;
 
-(* join_constraint: SQLiteParser.g4 lines 472-475 *)
+(* join_constraint: SQLiteParser.g4 lines 472-475
+   NOTE: Explicit parentheses added to ensure correct alternation parsing *)
 join_constraint =
-      ON_ , __ , expr
-    | USING_ , _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ;
+      ( ON_ , __ , expr )
+    | ( USING_ , _ , OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } , _ , CLOSE_PAR ) ;
 
 (* compound_operator: SQLiteParser.g4 lines 477-481 *)
 compound_operator =
@@ -707,7 +709,7 @@ column_name_list = OPEN_PAR , _ , column_name , { _ , COMMA , _ , column_name } 
 
 (* qualified_table_name: SQLiteParser.g4 lines 498-503 *)
 qualified_table_name = [ schema_name , _ , DOT , _ ] , table_name , [ __ , AS_ , __ , alias ] ,
-    [ __ , ( INDEXED_ , __ , BY_ , __ , index_name | NOT_ , __ , INDEXED_ ) ] ;
+    [ __ , ( ( INDEXED_ , __ , BY_ , __ , index_name ) | ( NOT_ , __ , INDEXED_ ) ) ] ;
 
 (* vacuum_stmt: SQLiteParser.g4 lines 505-507 *)
 vacuum_stmt = VACUUM_ , [ __ , schema_name ] , [ __ , INTO_ , __ , filename ] ;
@@ -881,11 +883,11 @@ fallback_excluding_conflicts =
     | WITHIN_
     | WITHOUT_ ;
 
-(* join_keyword: SQLiteParser.g4 lines 751-760 *)
+(* join_keyword: SQLiteParser.g4 lines 751-760
+   NOTE: INDEXED_ removed - it's not a join type, only used in INDEXED BY clause *)
 join_keyword =
       CROSS_
     | FULL_
-    | INDEXED_
     | INNER_
     | LEFT_
     | NATURAL_
@@ -930,13 +932,11 @@ fallback_for_types_safe =
     | FIRST_
     | FOLLOWING_
     | FOR_
-    | GENERATED_
     | GROUPS_
     | IF_
     | IGNORE_
     | IMMEDIATE_
     | INITIALLY_
-    | INSTEAD_
     | KEY_
     | LAST_
     | MATCH_
@@ -962,7 +962,6 @@ fallback_for_types_safe =
     | ROWID_
     | ROWS_
     | SAVEPOINT_
-    | STORED_
     | STRICT_
     | TEMP_
     | TEMPORARY_
