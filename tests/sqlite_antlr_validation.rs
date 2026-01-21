@@ -97,7 +97,7 @@ fn test_select_stmt_validity() {
     let conn = create_test_db();
 
     let config = GeneratorConfig {
-        max_depth: 50,
+        max_depth: 150,
         max_repetitions: 2,
         max_generation_attempts: 10,
     };

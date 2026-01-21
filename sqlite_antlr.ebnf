@@ -386,8 +386,9 @@ table_options = ( WITHOUT_ , __ , ROWID_ | STRICT_ ) , { _ , COMMA , _ , ( WITHO
 (* column_def: SQLiteParser.g4 lines 134-136 *)
 column_def = column_name , [ __ , type_name ] , { __ , column_constraint } ;
 
-(* type_name: SQLiteParser.g4 lines 138-143 *)
-type_name = name , { __ , name } , [
+(* type_name: SQLiteParser.g4 lines 138-143
+   NOTE: Uses name_for_types to avoid invalid type names like CROSS, FULL, NATURAL *)
+type_name = name_for_types , { __ , name_for_types } , [
     _ , OPEN_PAR , _ , signed_number , _ , CLOSE_PAR
   | _ , OPEN_PAR , _ , signed_number , _ , COMMA , _ , signed_number , _ , CLOSE_PAR
 ] ;
@@ -494,11 +495,13 @@ expr_recursive =
     | expr_or
     | literal_value ;
 
-(* expr_or: SQLiteParser.g4 lines 284-286 *)
-expr_or = expr_and , { __ , OR_ , __ , expr_and } ;
+(* expr_or: SQLiteParser.g4 lines 284-286
+   literal_value fallback provides escape hatch for backpressure at high depth *)
+expr_or = ( expr_and , { __ , OR_ , __ , expr_and } ) | literal_value ;
 
-(* expr_and: SQLiteParser.g4 lines 288-290 *)
-expr_and = expr_not , { __ , AND_ , __ , expr_not } ;
+(* expr_and: SQLiteParser.g4 lines 288-290
+   literal_value fallback provides escape hatch for backpressure at high depth *)
+expr_and = ( expr_not , { __ , AND_ , __ , expr_not } ) | literal_value ;
 
 (* expr_not: SQLiteParser.g4 lines 292-294 *)
 expr_not = { NOT_ , __ } , expr_binary ;
@@ -545,10 +548,10 @@ expr_collate = expr_unary , { __ , COLLATE_ , __ , collation_name } ;
 expr_unary = { ( MINUS | PLUS | TILDE ) , _ } , expr_base ;
 
 (* expr_base: SQLiteParser.g4 lines 346-353
-   TODO: Recursion - can contain select_stmt in subquery form *)
+   TODO: Recursion - can contain select_stmt in subquery form
+   NOTE: BIND_PARAMETER removed since $param/:param/? require bound values *)
 expr_base =
       literal_value
-    | BIND_PARAMETER
     | [ schema_name , _ , DOT , _ ] , table_name , _ , DOT , _ , column_name
     | column_name_excluding_string
     | ( OPEN_PAR , _ , select_stmt , _ , CLOSE_PAR )
@@ -622,22 +625,33 @@ pragma_value = signed_number | name | STRING_LITERAL ;
 (* reindex_stmt: SQLiteParser.g4 lines 424-426 *)
 reindex_stmt = REINDEX_ , [ __ , ( collation_name | [ schema_name , _ , DOT , _ ] , ( table_name | index_name ) ) ] ;
 
+(* select_core_select: The SELECT branch of select_core, extracted for use in select_stmt *)
+select_core_select = SELECT_ , __ , [ ( DISTINCT_ | ALL_ ) , __ ] , result_column , { _ , COMMA , _ , result_column } ,
+    [ __ , FROM_ , __ , join_clause ] ,
+    [ __ , WHERE_ , __ , expr ] ,
+    [ __ , GROUP_ , __ , BY_ , __ , expr , { _ , COMMA , _ , expr } , [ __ , HAVING_ , __ , expr ] ] ,
+    [ __ , WINDOW_ , __ , window_name , __ , AS_ , __ , window_defn , { _ , COMMA , _ , window_name , __ , AS_ , __ , window_defn } ] ;
+
 (* select_stmt: SQLiteParser.g4 lines 428-430
-   TODO: Recursion - select_core contains expr, with_clause contains select_stmt *)
-select_stmt = [ with_clause , __ ] , select_core , { __ , compound_operator , __ , select_core } , [ __ , order_clause ] , [ __ , limit_clause ] ;
+   ORDER BY/LIMIT only valid if final select_core is SELECT.
+   1. SELECT standalone or compound ending with SELECT: can have ORDER BY/LIMIT
+   2. SELECT compound ending with VALUES: NO ORDER BY/LIMIT
+   3. VALUES followed by compound ending with SELECT: can have ORDER BY/LIMIT
+   4. VALUES standalone or compound ending with VALUES: NO ORDER BY/LIMIT *)
+select_stmt =
+      ( [ with_clause , __ ] , select_core_select , { __ , compound_operator , __ , select_core } , __ , compound_operator , __ , select_core_select , [ __ , order_clause ] , [ __ , limit_clause ] )
+    | ( [ with_clause , __ ] , select_core_select , { __ , compound_operator , __ , values_clause } )
+    | ( [ with_clause , __ ] , select_core_select , [ __ , order_clause ] , [ __ , limit_clause ] )
+    | ( [ with_clause , __ ] , values_clause , { __ , compound_operator , __ , select_core } , __ , compound_operator , __ , select_core_select , [ __ , order_clause ] , [ __ , limit_clause ] )
+    | ( [ with_clause , __ ] , values_clause , { __ , compound_operator , __ , values_clause } )
+    | ( [ with_clause , __ ] , values_clause ) ;
 
 (* join_clause: SQLiteParser.g4 lines 432-434 *)
 join_clause = table_or_subquery , { _ , join_operator , _ , table_or_subquery , [ __ , join_constraint ] } ;
 
 (* select_core: SQLiteParser.g4 lines 437-446
-   TODO: Recursion - join_clause contains table_or_subquery which can contain select_stmt *)
-select_core =
-      ( SELECT_ , __ , [ ( DISTINCT_ | ALL_ ) , __ ] , result_column , { _ , COMMA , _ , result_column } ,
-        [ __ , FROM_ , __ , join_clause ] ,
-        [ __ , WHERE_ , __ , expr ] ,
-        [ __ , GROUP_ , __ , BY_ , __ , expr , { _ , COMMA , _ , expr } , [ __ , HAVING_ , __ , expr ] ] ,
-        [ __ , WINDOW_ , __ , window_name , __ , AS_ , __ , window_defn , { _ , COMMA , _ , window_name , __ , AS_ , __ , window_defn } ] )
-    | values_clause ;
+   Now only used in compound operations, can be either form *)
+select_core = select_core_select | values_clause ;
 
 (* table_or_subquery: SQLiteParser.g4 lines 449-459
    TODO: Recursion - can contain select_stmt or join_clause (mutual recursion) *)
@@ -873,6 +887,19 @@ fallback =
     | join_keyword
     | RAISE_ ;
 
+(* fallback_for_types: Subset of fallback safe for use as type names.
+   Excludes join_keyword (CROSS, FULL, NATURAL, etc.) and RAISE_ which cause syntax errors *)
+fallback_for_types = fallback_excluding_conflicts ;
+
+(* any_name_for_types: Like any_name but excludes problematic keywords *)
+any_name_for_types =
+      IDENTIFIER
+    | fallback_for_types
+    | STRING_LITERAL ;
+
+(* name_for_types: Safe name variant for type names *)
+name_for_types = any_name_for_types ;
+
 (* ============================================================================
    NAME ALIASES (SQLiteParser.g4 lines 768-879)
    ============================================================================ *)
@@ -941,8 +968,9 @@ alias = any_name ;
 (* base_window_name: SQLiteParser.g4 lines 848-850 *)
 base_window_name = any_name ;
 
-(* table_function_name: SQLiteParser.g4 lines 852-854 *)
-table_function_name = any_name ;
+(* table_function_name: SQLiteParser.g4 lines 852-854
+   NOTE: Restricted to IDENTIFIER only to avoid invalid SQL like ''(args) *)
+table_function_name = IDENTIFIER ;
 
 (* any_name_excluding_raise: SQLiteParser.g4 lines 856-861 *)
 any_name_excluding_raise =
