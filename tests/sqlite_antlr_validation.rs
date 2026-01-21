@@ -41,6 +41,7 @@ fn validate_sql(conn: &Connection, sql: &str) -> Result<(), String> {
             if err_str.contains("ambiguous column")
                 || err_str.contains("no such table")
                 || err_str.contains("no such column")
+                || err_str.contains("no such index")
                 || err_str.contains("SELECTs to the left and right")
                 || err_str.contains("no tables specified")
                 || err_str.contains("HAVING clause on a non-aggregate")
@@ -438,5 +439,144 @@ fn test_identifier_debug() {
                 println!("[seed={}] Error: {}", seed, e);
             }
         }
+    }
+}
+
+#[test]
+fn test_find_failing_seeds() {
+    let grammar = get_grammar();
+
+    let config = GeneratorConfig {
+        max_depth: 150,
+        max_repetitions: 2,
+        max_generation_attempts: 1,
+    };
+
+    let mut failing_seeds: Vec<u64> = Vec::new();
+
+    for seed in 0..1000 {
+        let mut generator = Generator::with_config(&grammar, ebnf_generator::ChaChaRng::from_seed(seed), config.clone());
+
+        if let Err(_) = generator.generate_rule("select_stmt") {
+            failing_seeds.push(seed);
+        }
+    }
+
+    println!("\n=== Failing seeds ({} total) ===", failing_seeds.len());
+    println!("{:?}", &failing_seeds[..failing_seeds.len().min(30)]);
+}
+
+#[test]
+fn test_debug_failing_seed() {
+    let grammar = get_grammar();
+    let seed = 1u64; // First failing seed
+
+    let rules_to_test = [
+        "select_stmt",
+        "select_core_select",
+        "with_clause",
+        "common_table_expression",
+        "table_or_subquery",
+        "join_clause",
+        "expr",
+        "result_column",
+    ];
+
+    println!("\n=== Testing seed {} with various rules ===", seed);
+
+    for rule in rules_to_test {
+        let config = GeneratorConfig {
+            max_depth: 150,
+            max_repetitions: 2,
+            max_generation_attempts: 1,
+        };
+        let mut generator = Generator::with_config(&grammar, ebnf_generator::ChaChaRng::from_seed(seed), config);
+
+        match generator.generate_rule(rule) {
+            Ok(s) => println!("[{}] OK, len={}", rule, s.len()),
+            Err(e) => println!("[{}] FAIL: {}", rule, e),
+        }
+    }
+}
+
+#[test]
+fn test_depth_accumulation() {
+    let grammar = get_grammar();
+    let seed = 1u64;
+
+    println!("\n=== Testing depth accumulation for seed {} ===", seed);
+
+    // Test at various max_depth values to find the threshold
+    for max_depth in [100, 120, 140, 150, 160, 180, 200] {
+        let config = GeneratorConfig {
+            max_depth,
+            max_repetitions: 2,
+            max_generation_attempts: 1,
+        };
+        let mut generator = Generator::with_config(&grammar, ebnf_generator::ChaChaRng::from_seed(seed), config);
+
+        match generator.generate_rule("select_stmt") {
+            Ok(s) => println!("[max_depth={}] OK, len={}", max_depth, s.len()),
+            Err(e) => println!("[max_depth={}] FAIL: {}", max_depth, e),
+        }
+    }
+}
+
+#[test]
+fn test_find_recursion_path() {
+    let grammar = get_grammar();
+    let seed = 1u64;
+
+    // Test various sub-rules to find where recursion depth comes from
+    let rules = [
+        ("select_core_select", 150),
+        ("with_clause", 150),
+        ("table_or_subquery", 150),
+        ("table_or_subquery", 100),
+        ("table_or_subquery", 50),
+        ("join_clause", 150),
+        ("join_clause", 100),
+        ("join_clause", 50),
+        ("common_table_expression", 150),
+        ("common_table_expression", 100),
+    ];
+
+    println!("\n=== Finding recursion path for seed {} ===", seed);
+
+    for (rule, max_depth) in rules {
+        let config = GeneratorConfig {
+            max_depth,
+            max_repetitions: 2,
+            max_generation_attempts: 1,
+        };
+        let mut generator = Generator::with_config(&grammar, ebnf_generator::ChaChaRng::from_seed(seed), config);
+
+        match generator.generate_rule(rule) {
+            Ok(s) => println!("[{} @ depth={}] OK, len={}", rule, max_depth, s.len()),
+            Err(e) => println!("[{} @ depth={}] FAIL: {}", rule, max_depth, e),
+        }
+    }
+}
+
+#[test]
+fn test_select_with_lower_reps() {
+    let grammar = get_grammar();
+
+    // Test with max_repetitions=1 to reduce depth
+    for reps in [1, 2] {
+        let config = GeneratorConfig {
+            max_depth: 150,
+            max_repetitions: reps,
+            max_generation_attempts: 1,
+        };
+
+        let mut failing = 0;
+        for seed in 0..1000 {
+            let mut generator = Generator::with_config(&grammar, ebnf_generator::ChaChaRng::from_seed(seed), config.clone());
+            if generator.generate_rule("select_stmt").is_err() {
+                failing += 1;
+            }
+        }
+        println!("max_repetitions={}: {} failures", reps, failing);
     }
 }
