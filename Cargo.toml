@@ -18,6 +18,7 @@ lru = "0.12"
 proptest = "1.6"
 regex = "1"
 divan = "0.1"
+rusqlite = "0.32"
 
 [[bench]]
 name = "benchmarks"

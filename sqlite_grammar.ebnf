@@ -8,7 +8,7 @@ _ ::= " " ;
 (* Constrained Identifiers and String Literals *)
 (* Using 20 predefined values: a, b, c, x, y, z, t1, t2, t3, col1, col2, col3, foo, bar, baz, main, temp, idx1, val, key *)
 
-identifier ::= "a" | "b" | "c" | "x" | "y" | "z" | "t1" | "t2" | "t3" | "col1" | "col2" | "col3" | "foo" | "bar" | "baz" | "main" | "temp" | "idx1" | "val" | "key" ;
+identifier ::= "t1" | "t2" | "t3" | "col1" | "col2" | "col3" | "tbl_a" | "tbl_b" | "tbl_c" | "users" | "orders" | "items" | "name" | "id" | "price" | "qty" | "status" | "created" ;
 string_literal ::= "'a'" | "'b'" | "'c'" | "'x'" | "'y'" | "'z'" | "'t1'" | "'t2'" | "'t3'" | "'col1'" | "'col2'" | "'col3'" | "'foo'" | "'bar'" | "'baz'" | "'main'" | "'temp'" | "'idx1'" | "'val'" | "'key'" ;
 
 (* Token Classes *)
@@ -221,7 +221,7 @@ table_option ::= WITHOUT _ nm ;
 table_option ::= nm ;
 columnlist ::= columnname [ _ carglist ] { COMMA _ columnname [ _ carglist ] } ;
 columnname ::= nm [ _ typetoken ] ;
-nm ::= ( identifier ) | ( string_literal ) ;
+nm ::= identifier ;
 typetoken ::= typename [ LP signed [ COMMA _ signed ] RP ] ;
 typename ::= ids { _ ids } ;
 signed ::= ( plus_num ) | ( minus_num ) ;
@@ -268,44 +268,43 @@ cmd ::= DROP _ VIEW _ [ IF _ EXISTS _ ] fullname ;
 cmd ::= select ;
 
 (* SELECT Statement *)
-select ::= [ WITH _ [ RECURSIVE _ ] wqlist _ ] selectnowith ;
-selectnowith ::= oneselect { _ multiselect_op _ oneselect } ;
-multiselect_op ::= ( UNION [ _ ALL ] ) | ( EXCEPT ) | ( INTERSECT ) ;
-oneselect ::= values { COMMA _ LP nexprlist RP } ;
-oneselect ::= SELECT _ [ distinct _ ] selcollist [ _ from ] [ _ where_opt ] [ _ groupby_opt ] [ _ having_opt ] [ _ window_clause ] [ _ orderby_opt ] [ _ limit_opt ] ;
+select ::= oneselect [ _ compound_tail ] [ _ orderby_opt ] [ _ limit_opt ] ;
+compound_tail ::= compound_op _ oneselect ;
+compound_op ::= ( UNION [ _ ALL ] ) | ( EXCEPT ) | ( INTERSECT ) ;
+oneselect ::= values ;
+oneselect ::= SELECT _ [ distinct _ ] selcollist _ from [ _ where_opt ] [ _ groupby_opt ] ;
 values ::= VALUES _ LP nexprlist RP ;
 distinct ::= DISTINCT | ALL ;
-selcollist ::= selcolitem { COMMA selcolitem } ;
-selcolitem ::= expr [ as ] ;
+selcollist ::= selcolitem { COMMA _ selcolitem } ;
+selcolitem ::= select_expr [ _ AS _ nm ] ;
 selcolitem ::= STAR ;
-selcolitem ::= nm DOT STAR ;
-as ::= [ AS _ ] nm ;
-as ::= ids ;
-from ::= FROM _ seltablist ;
-seltablist ::= seltabitem { _ joinop _ seltabitem [ _ on_using ] } ;
-seltabitem ::= nm [ dbnm ] [ _ as ] [ _ indexed_by ] ;
-seltabitem ::= nm [ dbnm ] LP [ exprlist ] RP [ _ as ] ;
-seltabitem ::= LP select RP [ _ as ] ;
-seltabitem ::= LP seltablist RP [ _ as ] ;
-fullname ::= nm [ DOT nm ] ;
-xfullname ::= nm [ DOT nm ] [ _ AS _ nm ] ;
-joinop ::= ( COMMA ) | ( JOIN ) | ( INNER _ JOIN ) | ( LEFT _ JOIN ) | ( LEFT _ OUTER _ JOIN ) | ( CROSS _ JOIN ) | ( NATURAL _ JOIN ) | ( NATURAL _ LEFT _ JOIN ) ;
-on_using ::= ON _ expr ;
-on_using ::= USING _ LP idlist RP ;
+(* Select expressions - simpler than general expressions to avoid aggregates in wrong places *)
+select_expr ::= atom ;
+select_expr ::= funcname LP atom RP ;
+select_expr ::= "count" LP STAR RP ;
+from ::= FROM _ nm [ _ AS _ nm ] [ _ join_clause ] ;
+join_clause ::= joinop _ nm [ _ AS _ nm ] _ ON _ INTEGER _ EQ _ INTEGER ;
+joinop ::= ( JOIN ) | ( INNER _ JOIN ) | ( LEFT _ JOIN ) | ( CROSS _ JOIN ) ;
+fullname ::= nm ;
+xfullname ::= nm [ _ AS _ nm ] ;
 indexed_by ::= INDEXED _ BY _ nm ;
 indexed_by ::= NOT _ INDEXED ;
-orderby_opt ::= ORDER _ BY _ sortlist ;
-sortlist ::= sortitem { COMMA _ sortitem } ;
-sortitem ::= expr [ _ sortorder ] [ _ nulls ] ;
+orderby_opt ::= ORDER _ BY _ INTEGER [ _ sortorder ] ;
 sortorder ::= ( ASC ) | ( DESC ) ;
 nulls ::= NULLS _ ( FIRST | LAST ) ;
-groupby_opt ::= GROUP _ BY _ nexprlist ;
-having_opt ::= HAVING _ expr ;
-limit_opt ::= LIMIT _ expr [ _ ( OFFSET | COMMA ) _ expr ] ;
+groupby_opt ::= GROUP _ BY _ groupby_item { COMMA _ groupby_item } ;
+groupby_item ::= identifier | INTEGER ;
+having_opt ::= HAVING _ count LP STAR RP _ ( LT | GT | EQ ) _ INTEGER ;
+count ::= "count" ;
+limit_opt ::= LIMIT _ INTEGER [ _ OFFSET _ INTEGER ] ;
 
 (* Commands *)
 cmd ::= [ with _ ] DELETE _ FROM _ xfullname [ _ indexed_opt ] [ _ where_opt_ret ] [ _ orderby_opt ] [ _ limit_opt ] ;
-where_opt ::= WHERE _ expr ;
+where_opt ::= WHERE _ where_cond ;
+where_cond ::= atom [ _ binop _ atom ] ;
+where_cond ::= atom _ IS _ [ NOT _ ] NULL ;
+where_cond ::= atom _ LIKE_KW _ atom ;
+where_cond ::= atom _ BETWEEN _ atom _ AND _ atom ;
 where_opt_ret ::= WHERE _ expr [ _ RETURNING _ selcollist ] ;
 where_opt_ret ::= RETURNING _ selcollist ;
 cmd ::= [ with _ ] UPDATE _ [ orconf _ ] xfullname [ _ indexed_opt ] _ SET _ setlist [ _ from ] [ _ where_opt_ret ] [ _ orderby_opt ] [ _ limit_opt ] ;
@@ -328,47 +327,35 @@ insert_cmd ::= ( INSERT [ _ orconf ] ) | ( REPLACE ) ;
 idlist_opt ::= LP idlist RP ;
 idlist ::= nm { COMMA _ nm } ;
 
-(* Expressions - simpler ones at the end to be preferred by the generator *)
-expr ::= CASE _ [ expr _ ] case_exprlist [ _ case_else ] _ END ;
-case_exprlist ::= ( WHEN _ expr _ THEN _ expr ) { _ WHEN _ expr _ THEN _ expr } ;
-case_else ::= ELSE _ expr ;
-expr ::= EXISTS _ LP select RP ;
-expr ::= expr _ [ NOT _ ] IN _ nm [ dbnm ] [ paren_exprlist ] ;
-expr ::= expr _ [ NOT _ ] IN _ LP select RP ;
-expr ::= LP select RP ;
-expr ::= expr _ [ NOT _ ] IN _ LP [ exprlist ] RP ;
-expr ::= expr _ [ NOT _ ] BETWEEN _ expr _ AND _ expr ;
-expr ::= expr _ PTR _ expr ;
-expr ::= ( PLUS | MINUS ) expr ;
-expr ::= BITNOT expr ;
-expr ::= NOT _ expr ;
-expr ::= expr _ IS _ [ NOT _ ] [ DISTINCT _ FROM _ ] expr ;
-expr ::= expr _ ( ISNULL | NOTNULL | NOT _ NULL ) ;
-likeop ::= [ NOT _ ] ( LIKE_KW | MATCH ) ;
-expr ::= expr _ likeop _ expr [ _ ESCAPE _ expr ] ;
-expr ::= expr _ CONCAT _ expr ;
-expr ::= expr _ ( STAR | SLASH | REM ) _ expr ;
-expr ::= expr _ ( PLUS | MINUS ) _ expr ;
-expr ::= expr _ ( BITAND | BITOR | LSHIFT | RSHIFT ) _ expr ;
-expr ::= expr _ ( LT | GT | GE | LE | EQ | NE ) _ expr ;
-expr ::= expr _ OR _ expr ;
-expr ::= expr _ AND _ expr ;
-expr ::= LP nexprlist COMMA _ expr RP ;
-expr ::= idj LP [ distinct _ ] exprlist RP _ WITHIN _ GROUP _ LP ORDER _ BY _ expr RP [ _ filter_over ] ;
-expr ::= idj LP STAR RP [ _ filter_over ] ;
-expr ::= idj LP [ distinct _ ] exprlist _ ORDER _ BY _ sortlist RP [ _ filter_over ] ;
-expr ::= idj LP [ distinct _ ] [ exprlist ] RP [ _ filter_over ] ;
-expr ::= CAST LP expr _ AS _ typetoken RP ;
-expr ::= expr _ COLLATE _ identifier ;
-expr ::= VARIABLE ;
-expr ::= nm DOT nm [ DOT nm ] ;
-expr ::= idj ;
-expr ::= LP expr RP ;
-term ::= ( NULL ) | ( FLOAT ) | ( BLOB ) | ( INTEGER ) | ( QNUMBER ) | ( CTIME_KW ) | ( string_literal ) ;
-expr ::= term ;
+(* Expressions - simplified to avoid deep recursion *)
+(* Atomic values that never recurse - removed qualified_name due to depth issues *)
+atom ::= NULL | INTEGER | FLOAT | BLOB | string_literal | identifier | VARIABLE ;
+
+(* SQLite aggregate/scalar functions *)
+funcname ::= "sum" | "avg" | "min" | "max" | "abs" | "length" | "upper" | "lower" | "coalesce" | "ifnull" | "nullif" | "typeof" | "total" | "group_concat" ;
+
+(* Expression with optional binary operator *)
+expr ::= atom [ _ binop _ atom ] ;
+expr ::= NOT _ atom ;
+expr ::= MINUS atom ;
+expr ::= atom _ ( ISNULL | NOTNULL ) ;
+expr ::= atom _ IS _ [ NOT _ ] NULL ;
+expr ::= atom _ LIKE_KW _ atom ;
+expr ::= atom _ BETWEEN _ atom _ AND _ atom ;
+expr ::= CASE _ WHEN _ atom _ THEN _ atom _ [ ELSE _ atom _ ] END ;
+expr ::= funcname LP RP ;
+expr ::= funcname LP atom RP ;
+expr ::= "count" LP STAR RP ;
+expr ::= "count" LP atom RP ;
+
+(* Binary operators *)
+binop ::= PLUS | MINUS | STAR | SLASH | REM | CONCAT ;
+binop ::= LT | GT | GE | LE | EQ | NE ;
+binop ::= AND | OR ;
+
 exprlist ::= nexprlist ;
 nexprlist ::= expr { COMMA _ expr } ;
-paren_exprlist ::= LP [ exprlist ] RP ;
+paren_exprlist ::= LP exprlist RP ;
 
 (* Commands *)
 cmd ::= CREATE _ [ UNIQUE _ ] INDEX _ [ IF _ NOT _ EXISTS _ ] nm [ dbnm ] _ ON _ nm _ LP sortlist RP [ _ where_opt ] ;
@@ -438,7 +425,7 @@ windowdefn_list ::= windowdefn { COMMA _ windowdefn } ;
 windowdefn ::= nm _ AS _ LP window RP ;
 
 (* Window Functions *)
-window ::= [ nm _ ] [ PARTITION _ BY _ nexprlist _ ] [ ORDER _ BY _ sortlist _ ] [ frame_opt ] ;
+window ::= ROWS _ UNBOUNDED _ PRECEDING ;
 frame_opt ::= range_or_rows _ frame_bound_s [ _ frame_exclude_opt ] ;
 frame_opt ::= range_or_rows _ BETWEEN _ frame_bound_s _ AND _ frame_bound_e [ _ frame_exclude_opt ] ;
 range_or_rows ::= ( RANGE ) | ( ROWS ) | ( GROUPS ) ;
