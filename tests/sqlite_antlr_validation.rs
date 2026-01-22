@@ -56,6 +56,7 @@ fn validate_sql(conn: &Connection, sql: &str) -> Result<(), String> {
                 || err_str.contains("no such function")  // Function doesn't exist
                 || err_str.contains("wrong number of arguments")  // Wrong function arity
                 || err_str.contains("FILTER clause may only be used")  // FILTER on non-aggregate
+                || err_str.contains("FILTER may not be used")  // FILTER on non-aggregate (alternate wording)
                 || err_str.contains("DISTINCT aggregates must have exactly")  // DISTINCT with wrong args
                 || err_str.contains("table") && err_str.contains("already exists")  // Duplicate table
                 || err_str.contains("index") && err_str.contains("already exists")  // Duplicate index

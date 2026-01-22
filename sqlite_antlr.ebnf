@@ -254,6 +254,135 @@ STRING_LITERAL = "'" , { #"[^']" | "''" } , "'" ;
 BLOB_LITERAL = #'[Xx]' , "'" , { HEX_DIGIT , HEX_DIGIT } , "'" ;
 
 (* ============================================================================
+   FUZZING LITERALS
+   Extreme and interesting values for testing edge cases
+   ============================================================================ *)
+
+(* Extreme numeric values for fuzzing edge cases *)
+EXTREME_NUMBER =
+      "1e308" | "1e-308" | "-1e308"
+    | "9223372036854775807" | "-9223372036854775808"
+    | "18446744073709551615"
+    | "0x7FFFFFFFFFFFFFFF" | "0xFFFFFFFFFFFFFFFF"
+    | "1e999" | "1e-999"
+    | "0.0" | "-0.0" | "0e0"
+    | "0.999999999999999999999" ;
+
+(* Interesting string patterns for fuzzing *)
+INTERESTING_STRING =
+      "''"                       (* Empty string *)
+    | "''''"                     (* Escaped quote *)
+    | "' '"                      (* Single space *)
+    | "'   '"                    (* Multiple spaces *)
+    | "'NULL'" | "'null'"        (* String that looks like keyword *)
+    | "'SELECT'" | "'FROM'"      (* SQL keywords as strings *)
+    | "'0'" | "'-1'"             (* Numeric-looking strings *)
+    | "'true'" | "'false'"       (* Boolean-looking strings *)
+    | "'\\'"                     (* Backslash *)
+    | "''''''" ;                 (* Two escaped quotes *)
+
+(* ============================================================================
+   DATETIME FUNCTIONS
+   SQLite datetime modifiers and function calls
+   ============================================================================ *)
+
+(* SQLite datetime modifiers - used with date(), time(), datetime(), julianday() *)
+datetime_modifier =
+      "'start of month'" | "'start of year'" | "'start of day'"
+    | "'+1 day'" | "'-1 day'" | "'+7 days'" | "'-30 days'"
+    | "'+1 month'" | "'-1 month'" | "'+1 year'" | "'-1 year'"
+    | "'+1 hour'" | "'-1 hour'" | "'+30 minutes'" | "'-30 minutes'"
+    | "'weekday 0'" | "'weekday 1'" | "'weekday 6'"
+    | "'unixepoch'" | "'localtime'" | "'utc'"
+    | "'auto'" | "'julianday'" | "'subsec'" ;
+
+(* Datetime function names - case insensitive *)
+DATE_FUNC_ = #'[Dd][Aa][Tt][Ee]' ;
+TIME_FUNC_ = #'[Tt][Ii][Mm][Ee]' ;
+DATETIME_FUNC_ = #'[Dd][Aa][Tt][Ee][Tt][Ii][Mm][Ee]' ;
+JULIANDAY_FUNC_ = #'[Jj][Uu][Ll][Ii][Aa][Nn][Dd][Aa][Yy]' ;
+STRFTIME_FUNC_ = #'[Ss][Tt][Rr][Ff][Tt][Ii][Mm][Ee]' ;
+UNIXEPOCH_FUNC_ = #'[Uu][Nn][Ii][Xx][Ee][Pp][Oo][Cc][Hh]' ;
+
+(* strftime format strings *)
+strftime_format =
+      "'%Y-%m-%d'" | "'%H:%M:%S'" | "'%Y-%m-%d %H:%M:%S'"
+    | "'%Y'" | "'%m'" | "'%d'" | "'%H'" | "'%M'" | "'%S'"
+    | "'%w'" | "'%j'" | "'%W'" | "'%s'" | "'%f'" ;
+
+(* Datetime function with modifiers *)
+datetime_function_call =
+      ( DATE_FUNC_ , _ , OPEN_PAR , _ , ( "'now'" | "'2024-01-01'" | NUMERIC_LITERAL ) , { _ , COMMA , _ , datetime_modifier } , _ , CLOSE_PAR )
+    | ( TIME_FUNC_ , _ , OPEN_PAR , _ , ( "'now'" | "'12:00:00'" | NUMERIC_LITERAL ) , { _ , COMMA , _ , datetime_modifier } , _ , CLOSE_PAR )
+    | ( DATETIME_FUNC_ , _ , OPEN_PAR , _ , ( "'now'" | "'2024-01-01 12:00:00'" | NUMERIC_LITERAL ) , { _ , COMMA , _ , datetime_modifier } , _ , CLOSE_PAR )
+    | ( JULIANDAY_FUNC_ , _ , OPEN_PAR , _ , ( "'now'" | "'2024-01-01'" | NUMERIC_LITERAL ) , { _ , COMMA , _ , datetime_modifier } , _ , CLOSE_PAR )
+    | ( STRFTIME_FUNC_ , _ , OPEN_PAR , _ , strftime_format , _ , COMMA , _ , ( "'now'" | "'2024-01-01'" ) , { _ , COMMA , _ , datetime_modifier } , _ , CLOSE_PAR )
+    | ( UNIXEPOCH_FUNC_ , _ , OPEN_PAR , _ , ( "'now'" | "'2024-01-01'" | NUMERIC_LITERAL ) , { _ , COMMA , _ , datetime_modifier } , _ , CLOSE_PAR ) ;
+
+(* ============================================================================
+   PATTERN MATCHING RULES
+   Proper patterns for LIKE, GLOB, and REGEXP operators
+   ============================================================================ *)
+
+(* LIKE pattern components *)
+like_wildcard = "%" | "_" ;
+like_literal_char = #'[a-zA-Z0-9 ]' ;
+
+(* LIKE pattern - mix of literals and wildcards *)
+like_pattern_content =
+      like_wildcard
+    | ( like_literal_char , { like_literal_char } )
+    | ( like_wildcard , like_literal_char , { like_literal_char } )
+    | ( like_literal_char , { like_literal_char } , like_wildcard )
+    | ( like_wildcard , like_literal_char , { like_literal_char } , like_wildcard )
+    | ( like_literal_char , like_wildcard , like_literal_char ) ;
+
+like_pattern = "'" , like_pattern_content , "'" ;
+
+(* GLOB pattern components - uses * and ? instead of % and _ *)
+glob_wildcard = "*" | "?" ;
+glob_char_class = "[" , #'[a-zA-Z0-9]' , { #'[a-zA-Z0-9]' } , "]" ;
+glob_negated_class = "[!" , #'[a-zA-Z0-9]' , { #'[a-zA-Z0-9]' } , "]" ;
+glob_range = "[" , #'[a-z]' , "-" , #'[a-z]' , "]" ;
+
+glob_pattern_content =
+      glob_wildcard
+    | glob_char_class
+    | glob_negated_class
+    | glob_range
+    | ( #'[a-zA-Z0-9]' , { #'[a-zA-Z0-9]' | glob_wildcard } )
+    | ( glob_wildcard , #'[a-zA-Z0-9]' , { #'[a-zA-Z0-9]' } )
+    | ( glob_wildcard , #'[a-zA-Z0-9]' , { #'[a-zA-Z0-9]' } , glob_wildcard ) ;
+
+glob_pattern = "'" , glob_pattern_content , "'" ;
+
+(* REGEXP patterns - simple regex patterns *)
+regexp_pattern =
+      "'^[a-z]+$'"
+    | "'^[0-9]+$'"
+    | "'[aeiou]'"
+    | "'^.+@.+\\..+$'"
+    | "'[A-Z][a-z]*'"
+    | "'^(foo|bar|baz)$'"
+    | "'\\d+'"
+    | "'\\w+'" ;
+
+(* ============================================================================
+   WINDOW FUNCTIONS
+   Window functions that REQUIRE an OVER clause
+   ============================================================================ *)
+
+(* Window function names *)
+window_function_name =
+      "row_number" | "rank" | "dense_rank" | "ntile"
+    | "lag" | "lead" | "first_value" | "last_value" | "nth_value"
+    | "cume_dist" | "percent_rank" ;
+
+(* Window function call - OVER clause is mandatory *)
+window_function_call =
+    window_function_name , _ , OPEN_PAR , _ , [ expr , { _ , COMMA , _ , expr } ] , _ , CLOSE_PAR , __ , over_clause ;
+
+(* ============================================================================
    MODULE ARGUMENT TOKENS (SQLiteParser.g4 lines 580-592)
 
    ANTLR4 uses token negation: ~(OPEN_PAR | CLOSE_PAR | UNEXPECTED_CHAR | COMMA)
@@ -494,6 +623,8 @@ expr = expr_recursive ;
    NOTE: Removed percentile_clause as SQLite doesn't support WITHIN GROUP for most functions *)
 expr_recursive =
       "1"
+    | datetime_function_call
+    | window_function_call
     | ( function_name , _ , OPEN_PAR , _ , [ ( ( [ DISTINCT_ , __ ] , expr , { _ , COMMA , _ , expr } , [ __ , order_clause ] ) | STAR ) ] , _ , CLOSE_PAR , [ __ , filter_clause ] , [ __ , over_clause ] )
     | ( OPEN_PAR , _ , expr , { _ , COMMA , _ , expr } , _ , CLOSE_PAR )
     | ( CAST_ , _ , OPEN_PAR , _ , expr , __ , AS_ , __ , type_name , _ , CLOSE_PAR )
@@ -525,8 +656,10 @@ expr_binary = ( expr_comparison , {
         | [ schema_name , _ , DOT , _ ] , table_function_name , _ , OPEN_PAR , _ , [ expr_comparison , { _ , COMMA , _ , expr_comparison } ] , _ , CLOSE_PAR
       )
     | __ , [ NOT_ , __ ] , (
-          LIKE_ , __ , expr_comparison , [ __ , ESCAPE_ , __ , expr_comparison ]
-        | ( GLOB_ | REGEXP_ | MATCH_ ) , __ , expr_comparison
+          LIKE_ , __ , ( like_pattern | expr_comparison ) , [ __ , ESCAPE_ , __ , "'\\'" ]
+        | GLOB_ , __ , ( glob_pattern | expr_comparison )
+        | REGEXP_ , __ , ( regexp_pattern | expr_comparison )
+        | MATCH_ , __ , expr_comparison
       )
     | __ , ISNULL_
     | __ , NOTNULL_
@@ -583,7 +716,9 @@ literal_value =
     | FALSE_
     | CURRENT_TIME_
     | CURRENT_DATE_
-    | CURRENT_TIMESTAMP_ ;
+    | CURRENT_TIMESTAMP_
+    | EXTREME_NUMBER
+    | INTERESTING_STRING ;
 
 (* percentile_clause: SQLiteParser.g4 lines 371-373 *)
 percentile_clause = WITHIN_ , __ , GROUP_ , _ , OPEN_PAR , _ , ORDER_ , __ , BY_ , __ , expr , _ , CLOSE_PAR ;
@@ -1142,7 +1277,12 @@ preset_table_function = "json_each" | "json_tree" | "generate_series" | "pragma_
 
 (* preset_function_name: Common SQLite scalar/aggregate functions that won't collide with keywords *)
 preset_function_name =
+      (* Scalar/aggregate functions *)
       "abs" | "avg" | "count" | "length" | "lower" | "max" | "min" | "sum" | "upper"
     | "coalesce" | "ifnull" | "nullif" | "typeof" | "hex" | "quote" | "random"
     | "round" | "substr" | "trim" | "ltrim" | "rtrim" | "replace" | "instr"
-    | "group_concat" | "total" | "zeroblob" | "printf" | "unicode" | "char" ;
+    | "group_concat" | "total" | "zeroblob" | "printf" | "unicode" | "char"
+    (* JSON functions - available in all modern SQLite builds *)
+    | "json" | "json_array" | "json_object" | "json_extract"
+    | "json_insert" | "json_remove" | "json_set" | "json_type" | "json_valid"
+    | "json_group_array" | "json_group_object" ;
