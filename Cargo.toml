@@ -6,6 +6,9 @@ name = "ebnf-generator"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+debug-tests = []
+
 [dependencies]
 ebnf = "0.1.4"
 rand = "0.8"

@@ -106,6 +106,11 @@ Dev dependencies: `proptest`, `regex`, `divan` (benchmarks)
 
 Run tests: `cargo test`
 
+Debug tests (verbose output for grammar debugging) are behind a feature flag:
+```bash
+cargo test --features debug-tests
+```
+
 ## Benchmarks
 
 Run with `cargo bench`. Covers:
@@ -248,15 +253,15 @@ Example: Adding datetime functions required:
 
 ### Debugging Grammar Issues
 
-Use debug tests to print generated SQL and validation results:
+Use debug tests to print generated SQL and validation results. These require the `debug-tests` feature:
 ```bash
 # ANTLR grammar
-cargo test test_single_select_debug --test sqlite_antlr_validation -- --nocapture
-cargo test test_expr_debug --test sqlite_antlr_validation -- --nocapture
-cargo test test_literal_value_debug --test sqlite_antlr_validation -- --nocapture
+cargo test test_single_select_debug --test sqlite_antlr_validation --features debug-tests -- --nocapture
+cargo test test_expr_debug --test sqlite_antlr_validation --features debug-tests -- --nocapture
+cargo test test_literal_value_debug --test sqlite_antlr_validation --features debug-tests -- --nocapture
 
 # Original grammar
-cargo test test_single_select_debug --test sqlite_validation -- --nocapture
+cargo test test_single_select_debug --test sqlite_validation --features debug-tests -- --nocapture
 ```
 
 Common issues:

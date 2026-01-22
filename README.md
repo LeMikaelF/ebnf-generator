@@ -233,3 +233,15 @@ cargo test test_select_stmt_validity --test sqlite_antlr_validation -- --nocaptu
 The validation tests distinguish between:
 - **Syntax errors** - Grammar bugs that need fixing
 - **Semantic errors** - Valid syntax but invalid semantics (expected and acceptable)
+
+### Debug Tests
+
+Debug tests print verbose output for grammar debugging. They're behind a feature flag to keep normal test output clean:
+
+```bash
+# Run debug tests with verbose output
+cargo test --features debug-tests -- --nocapture
+
+# Run a specific debug test
+cargo test test_single_select_debug --test sqlite_antlr_validation --features debug-tests -- --nocapture
+```

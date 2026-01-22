@@ -3,92 +3,21 @@
 //! Tests generated SQL against rusqlite to verify syntax validity.
 //! Semantic errors (ambiguous column, no such table, etc.) are acceptable.
 
+mod common;
+
+use common::{create_test_db, validate_sql};
 use ebnf_generator::{strip_comments, Generator, GeneratorConfig};
-use rusqlite::Connection;
 
 fn get_grammar() -> ebnf::Grammar {
-    let grammar_src = std::fs::read_to_string("../sqlite_grammar.ebnf").unwrap();
+    let grammar_src = std::fs::read_to_string("sqlite_grammar.ebnf").unwrap();
     let stripped = strip_comments(&grammar_src).unwrap();
     ebnf::get_grammar(&stripped).unwrap()
-}
-
-fn create_test_db() -> Connection {
-    let conn = Connection::open_in_memory().unwrap();
-
-    // Create test tables that match common identifier patterns
-    let tables = [
-        "t1", "t2", "t3", "col1", "col2", "col3", "tbl_a", "tbl_b", "tbl_c",
-        "users", "orders", "items", "name", "id", "price", "qty", "status", "created",
-    ];
-    let cols = tables.join(", ");
-
-    for table in &tables {
-        conn.execute(&format!("CREATE TABLE {} ({})", table, cols), [])
-            .unwrap();
-    }
-
-    conn
-}
-
-fn validate_sql(conn: &Connection, sql: &str) -> Result<(), String> {
-    // Try to prepare the statement - but only fail on syntax errors
-    // Semantic errors (ambiguous column, no such table) are OK
-    match conn.prepare(sql) {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            let err_str = e.to_string();
-            // These are semantic errors, not syntax errors - grammar is still valid
-            if err_str.contains("ambiguous column")
-                || err_str.contains("no such table")
-                || err_str.contains("no such column")
-                || err_str.contains("no such index")
-                || err_str.contains("SELECTs to the left and right")
-                || err_str.contains("no tables specified")
-                || err_str.contains("HAVING clause on a non-aggregate")
-                || err_str.contains("misuse of aggregate")
-                || err_str.contains("aggregate functions are not allowed")
-                || err_str.contains("does not match any column")
-                || err_str.contains("NATURAL join may not have")
-                || err_str.contains("all VALUES must have the same number of terms")
-                || err_str.contains("duplicate WITH table name")
-                || err_str.contains("values for")  // CTE column count mismatch
-                || err_str.contains("circular reference")  // CTE referencing itself without RECURSIVE
-                || err_str.contains("no such function")  // Function doesn't exist
-                || err_str.contains("wrong number of arguments")  // Wrong function arity
-                || err_str.contains("FILTER clause may only be used")  // FILTER on non-aggregate
-                || err_str.contains("FILTER may not be used")  // FILTER on non-aggregate (alternate wording)
-                || err_str.contains("DISTINCT aggregates must have exactly")  // DISTINCT with wrong args
-                || err_str.contains("table") && err_str.contains("already exists")  // Duplicate table
-                || err_str.contains("index") && err_str.contains("already exists")  // Duplicate index
-                || err_str.contains("no such savepoint")  // Savepoint doesn't exist
-                || err_str.contains("cannot start a transaction")  // Transaction state
-                || err_str.contains("no such module")  // Virtual table module
-                || err_str.contains("RAISE() may only be used")  // RAISE outside trigger
-                || err_str.contains("may not be NULL")  // NOT NULL constraint
-                || err_str.contains("UNIQUE constraint")  // UNIQUE constraint violation
-                || err_str.contains("must return an integer")  // Collation function
-                || err_str.contains("AUTOINCREMENT is only allowed")  // AUTOINCREMENT constraint
-                || err_str.contains("recursive aggregate")  // Recursive CTE aggregate
-                || err_str.contains("LIMIT clause should come")  // LIMIT position
-                || err_str.contains("window")  // Window function errors
-                || err_str.contains("ORDER BY clause")  // ORDER BY errors
-                || err_str.contains("GROUP BY clause")  // GROUP BY errors
-                || err_str.contains("cannot join using column")  // Column doesn't exist for USING
-                || err_str.contains("row value misused")  // Row values in scalar contexts
-                || err_str.contains("ORDER BY term out of range")  // ORDER BY column index doesn't exist
-            {
-                Ok(()) // Semantic error - syntax is valid
-            } else {
-                Err(format!("Syntax error: {}", e))
-            }
-        }
-    }
 }
 
 #[test]
 fn test_grammar_parses() {
     // Verify the EBNF grammar itself is valid
-    let grammar_src = std::fs::read_to_string("../sqlite_grammar.ebnf").unwrap();
+    let grammar_src = std::fs::read_to_string("sqlite_grammar.ebnf").unwrap();
     let stripped = strip_comments(&grammar_src).unwrap();
     match ebnf::get_grammar(&stripped) {
         Ok(_) => println!("Grammar parsed successfully"),
@@ -153,6 +82,7 @@ fn test_select_stmt_validity() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_expr_debug() {
     let grammar = get_grammar();
 
@@ -178,6 +108,7 @@ fn test_expr_debug() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_literal_value_debug() {
     let grammar = get_grammar();
 
@@ -203,6 +134,7 @@ fn test_literal_value_debug() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_single_select_debug() {
     let grammar = get_grammar();
     let conn = create_test_db();
@@ -393,6 +325,7 @@ fn test_delete_stmt_validity() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_any_name_debug() {
     let grammar = get_grammar();
 
@@ -418,6 +351,7 @@ fn test_any_name_debug() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_identifier_debug() {
     let grammar = get_grammar();
 
@@ -443,6 +377,7 @@ fn test_identifier_debug() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_find_failing_seeds() {
     let grammar = get_grammar();
 
@@ -467,6 +402,7 @@ fn test_find_failing_seeds() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_debug_failing_seed() {
     let grammar = get_grammar();
     let seed = 1u64; // First failing seed
@@ -500,6 +436,7 @@ fn test_debug_failing_seed() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_depth_accumulation() {
     let grammar = get_grammar();
     let seed = 1u64;
@@ -523,6 +460,7 @@ fn test_depth_accumulation() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_find_recursion_path() {
     let grammar = get_grammar();
     let seed = 1u64;
@@ -559,6 +497,7 @@ fn test_find_recursion_path() {
 }
 
 #[test]
+#[cfg(feature = "debug-tests")]
 fn test_select_with_lower_reps() {
     let grammar = get_grammar();
 
