@@ -444,9 +444,28 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     }
 }
 
-/// Collect all leaf alternatives from an alternation chain into a vector.
-/// Uses iterative traversal with explicit stack to avoid unbounded recursion.
-/// This is O(n) where n is the number of alternatives.
+/// Collects all leaf alternatives from a potentially nested alternation chain.
+///
+/// EBNF grammars express alternations like `a | b | c` which the parser may
+/// represent as nested `Symbol(left, Alternation, right)` nodes. This function
+/// flattens such chains into a single `Vec` of the actual alternatives.
+///
+/// # Algorithm
+///
+/// Uses iterative traversal with an explicit stack to avoid unbounded recursion
+/// on deeply nested alternation chains. When encountering an `Alternation` node,
+/// both children are pushed onto the stack (right first, so left is processed
+/// first to maintain order). Non-alternation nodes are collected as leaves.
+///
+/// # Complexity
+///
+/// - Time: O(n) where n is the number of alternatives
+/// - Space: O(n) for result vector plus O(d) stack space where d is nesting depth
+///
+/// # Returns
+///
+/// A vector of references to the leaf nodes. If the input is not an alternation,
+/// returns a single-element vector containing that node.
 #[inline]
 pub(crate) fn collect_alternatives(node: &Node) -> Vec<&Node> {
     let mut alternatives = Vec::new();
@@ -465,8 +484,26 @@ pub(crate) fn collect_alternatives(node: &Node) -> Vec<&Node> {
     alternatives
 }
 
-/// Check if a node contains any Terminal (rule reference) nodes.
-/// Used to identify "shallow" alternatives that don't recurse into other rules.
+/// Checks whether a node tree contains any `Terminal` (rule reference) nodes.
+///
+/// Used during generation to identify "shallow" alternatives that consist only
+/// of literal content and don't recurse into other rules. When the generator
+/// approaches its depth limit, it prefers shallow alternatives to avoid
+/// exceeding the maximum recursion depth.
+///
+/// # Traversal
+///
+/// Recursively examines the node and all children:
+/// - `Terminal(_)` -> `true` (rule reference found)
+/// - `String(_)`, `RegexString(_)`, `Unknown` -> `false` (leaf nodes)
+/// - Container nodes (`Group`, `Optional`, `Repeat`, `RegexExt`) -> checks inner
+/// - `Multiple` -> checks all children
+/// - `Symbol` -> checks both sides
+///
+/// # Performance Note
+///
+/// Uses direct recursion, acceptable because it examines only node structure
+/// (not grammar rules), so depth is bounded by AST size, not grammar complexity.
 pub(crate) fn node_contains_terminal(node: &Node) -> bool {
     match node {
         Node::Terminal(_) => true,

@@ -369,6 +369,8 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
                                     .filter(|&&r| r != name.as_str())
                                     .nth(skip_count);
                                 if let Some(&other_name) = other {
+                                    // SAFETY: `other_name` comes from iterating `self.rules.keys()` with a filter,
+                                    // so it must be a valid key in `self.rules`. The unwrap cannot fail.
                                     let expr = self.rules.get(other_name).unwrap();
                                     // Use valid generation for substituted rule to prevent recursion issues
                                     return self.generate_node_into(&expr.rhs, depth + 1, buf);
