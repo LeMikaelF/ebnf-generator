@@ -50,6 +50,39 @@ let mut generator = Generator::builder(&grammar)
     .build();
 ```
 
+### Rule Substitution
+
+Substitute grammar rules with placeholder strings for template generation:
+
+```rust
+use ebnf_generator::Generator;
+
+let grammar_src = r#"
+statement = "SELECT " , column_name , " FROM " , table_name ;
+column_name = "id" | "name" | "email" ;
+table_name = "users" | "orders" ;
+"#;
+let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+// Substitute rules with placeholders for later replacement
+let mut generator = Generator::builder(&grammar)
+    .seed(42)
+    .substitute("column_name", "{{column}}")
+    .substitute("table_name", "{{table}}")
+    .build();
+
+let output = generator.generate().unwrap();
+// Output: "SELECT {{column}} FROM {{table}}"
+
+// You can then replace placeholders with your own values
+let final_sql = output
+    .replace("{{column}}", "email")
+    .replace("{{table}}", "customers");
+// Result: "SELECT email FROM customers"
+```
+
+Substitution also works with `generate_invalid()` - placeholders are never mutated by fault injection, preserving them for reliable post-processing.
+
 ### Configuration Presets
 
 ```rust

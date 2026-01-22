@@ -41,7 +41,7 @@
 //! # }
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 
 use ebnf::{Expression, Grammar, Node, RegexExtKind, SymbolKind};
@@ -476,6 +476,8 @@ pub struct Generator<'g, R: SimpleRng> {
     config: GeneratorConfig,
     /// LRU cache for compiled regex patterns with bounded memory usage.
     regex_cache: LruCache<String, rand_regex::Regex>,
+    /// Rule substitutions: when a Terminal matches a key, output the value instead of expanding.
+    substitutions: HashMap<String, String>,
 }
 
 /// An iterator over generated strings from a grammar.
@@ -578,6 +580,7 @@ pub struct GeneratorBuilder<'g> {
     grammar: &'g Grammar,
     seed: Option<u64>,
     config: GeneratorConfig,
+    substitutions: HashMap<String, String>,
 }
 
 impl<'g> GeneratorBuilder<'g> {
@@ -587,6 +590,7 @@ impl<'g> GeneratorBuilder<'g> {
             grammar,
             seed: None,
             config: GeneratorConfig::default(),
+            substitutions: HashMap::new(),
         }
     }
 
@@ -628,13 +632,54 @@ impl<'g> GeneratorBuilder<'g> {
         self
     }
 
+    /// Substitute a rule with a placeholder string.
+    ///
+    /// When the generator encounters a Terminal referencing the specified rule,
+    /// it outputs the placeholder verbatim instead of expanding the rule.
+    /// All occurrences of the rule get the same placeholder.
+    ///
+    /// This is useful for generating templates where specific parts should be
+    /// replaced later with actual values.
+    ///
+    /// # Examples
+    /// ```rust
+    /// use ebnf_generator::Generator;
+    ///
+    /// # fn main() {
+    /// let grammar_src = r#"
+    /// statement = "SELECT " , column_name , " FROM " , table_name ;
+    /// column_name = "id" | "name" | "email" ;
+    /// table_name = "users" | "orders" ;
+    /// "#;
+    /// let grammar = ebnf::get_grammar(grammar_src).unwrap();
+    ///
+    /// let mut generator = Generator::builder(&grammar)
+    ///     .seed(42)
+    ///     .substitute("column_name", "{{column}}")
+    ///     .substitute("table_name", "{{table}}")
+    ///     .build();
+    ///
+    /// let output = generator.generate().unwrap();
+    /// assert_eq!(output, "SELECT {{column}} FROM {{table}}");
+    /// # }
+    /// ```
+    pub fn substitute(mut self, rule: impl Into<String>, placeholder: impl Into<String>) -> Self {
+        self.substitutions.insert(rule.into(), placeholder.into());
+        self
+    }
+
     /// Build the generator with the configured options.
     ///
     /// # Panics
     /// Panics if `max_depth`, `max_repetitions`, or `max_generation_attempts` is zero.
     pub fn build(self) -> Generator<'g, ChaChaRng> {
         let seed = self.seed.unwrap_or_else(rand::random);
-        Generator::with_config(self.grammar, ChaChaRng::from_seed(seed), self.config)
+        Generator::with_substitutions(
+            self.grammar,
+            ChaChaRng::from_seed(seed),
+            self.config,
+            self.substitutions,
+        )
     }
 }
 
@@ -649,6 +694,19 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
     /// # Panics
     /// Panics if `max_depth`, `max_repetitions`, or `max_generation_attempts` is zero.
     pub fn with_config(grammar: &'g Grammar, rng: R, config: GeneratorConfig) -> Self {
+        Self::with_substitutions(grammar, rng, config, HashMap::new())
+    }
+
+    /// Create a generator with custom configuration and rule substitutions.
+    ///
+    /// # Panics
+    /// Panics if `max_depth`, `max_repetitions`, or `max_generation_attempts` is zero.
+    pub fn with_substitutions(
+        grammar: &'g Grammar,
+        rng: R,
+        config: GeneratorConfig,
+        substitutions: HashMap<String, String>,
+    ) -> Self {
         assert!(config.max_depth > 0, "max_depth must be positive");
         assert!(config.max_repetitions > 0, "max_repetitions must be positive");
         assert!(config.max_generation_attempts > 0, "max_generation_attempts must be positive");
@@ -666,6 +724,7 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             config,
             // SAFETY: REGEX_CACHE_CAPACITY is a constant > 0, so this unwrap is safe.
             regex_cache: LruCache::new(NonZeroUsize::new(REGEX_CACHE_CAPACITY).unwrap()),
+            substitutions,
         }
     }
 
@@ -750,6 +809,11 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
 
             Node::Terminal(name) => {
+                // Check for substitution first - output placeholder verbatim if found
+                if let Some(placeholder) = self.substitutions.get(name.as_str()) {
+                    buf.push_str(placeholder);
+                    return Ok(());
+                }
                 let expr = self
                     .rules
                     .get(name.as_str())
@@ -1264,6 +1328,11 @@ impl<'g, R: SimpleRng> Generator<'g, R> {
             }
 
             Node::Terminal(name) => {
+                // Substitutions are never faulted - user wants exact placeholder
+                if let Some(placeholder) = self.substitutions.get(name.as_str()) {
+                    buf.push_str(placeholder);
+                    return Ok(());
+                }
                 // Only inject at shallow depth to avoid stack overflow from wrong rule substitution
                 if self.should_inject_fault(temperature, FAULT_PROB_TERMINAL, depth) && temperature > 0.5 && depth < TERMINAL_FAULT_MAX_DEPTH {
                     let severity = self.fault_severity(temperature);
@@ -3355,5 +3424,275 @@ name = "World" ; (* the name *)
         assert!(!result.contains("quotes"));
         assert!(!result.contains("apostrophes"));
         assert!(result.contains(r#"rule = "x""#));
+    }
+}
+
+#[cfg(test)]
+mod substitution_tests {
+    use super::*;
+
+    #[test]
+    fn basic_substitution_works() {
+        let grammar_src = r#"
+            statement = "SELECT " , column_name ;
+            column_name = "id" | "name" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("column_name", "{{column}}")
+            .build();
+
+        let output = generator.generate().unwrap();
+        assert_eq!(output, "SELECT {{column}}");
+    }
+
+    #[test]
+    fn multiple_substitutions() {
+        let grammar_src = r#"
+            statement = "SELECT " , column_name , " FROM " , table_name ;
+            column_name = "id" | "name" ;
+            table_name = "users" | "orders" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("column_name", "{{column}}")
+            .substitute("table_name", "{{table}}")
+            .build();
+
+        let output = generator.generate().unwrap();
+        assert_eq!(output, "SELECT {{column}} FROM {{table}}");
+    }
+
+    #[test]
+    fn multiple_occurrences_get_same_placeholder() {
+        let grammar_src = r#"
+            statement = col , ", " , col , ", " , col ;
+            col = "a" | "b" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("col", "{{col}}")
+            .build();
+
+        let output = generator.generate().unwrap();
+        assert_eq!(output, "{{col}}, {{col}}, {{col}}");
+    }
+
+    #[test]
+    fn substitution_with_generate_invalid() {
+        let grammar_src = r#"
+            statement = "SELECT " , column_name , " FROM " , table_name ;
+            column_name = "id" | "name" ;
+            table_name = "users" | "orders" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("column_name", "{{column}}")
+            .substitute("table_name", "{{table}}")
+            .build();
+
+        // Even with CHAOS temperature, placeholders should appear unchanged
+        let output = generator.generate_invalid(Temperature::CHAOS).unwrap();
+        assert!(output.contains("{{column}}"));
+        assert!(output.contains("{{table}}"));
+    }
+
+    #[test]
+    fn no_fault_injection_on_placeholders() {
+        let grammar_src = r#"
+            statement = placeholder ;
+            placeholder = "value" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        // Run many iterations at high temperature, placeholder should never be mutated
+        for seed in 0..100 {
+            let mut generator = Generator::builder(&grammar)
+                .seed(seed)
+                .substitute("placeholder", "{{EXACT}}")
+                .build();
+
+            let output = generator.generate_invalid(Temperature::CHAOS).unwrap();
+            assert_eq!(output, "{{EXACT}}", "Placeholder was mutated at seed {}", seed);
+        }
+    }
+
+    #[test]
+    fn non_substituted_rules_expand_normally() {
+        let grammar_src = r#"
+            statement = "SELECT " , column_name , " FROM " , table_name ;
+            column_name = "id" | "name" ;
+            table_name = "users" | "orders" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        // Only substitute column_name, table_name should expand normally
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("column_name", "{{column}}")
+            .build();
+
+        let output = generator.generate().unwrap();
+        assert!(output.contains("{{column}}"));
+        // table_name should be either "users" or "orders"
+        assert!(output.contains("users") || output.contains("orders"));
+    }
+
+    #[test]
+    fn substitution_of_non_existent_rule_is_ignored() {
+        let grammar_src = r#"
+            statement = "hello" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        // Substituting a rule that doesn't exist should not cause an error
+        // (it's just never matched)
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("nonexistent", "{{placeholder}}")
+            .build();
+
+        let output = generator.generate().unwrap();
+        assert_eq!(output, "hello");
+    }
+
+    #[test]
+    fn empty_placeholder_removes_rule_output() {
+        let grammar_src = r#"
+            statement = "hello" , optional_part , "world" ;
+            optional_part = " " ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("optional_part", "")
+            .build();
+
+        let output = generator.generate().unwrap();
+        assert_eq!(output, "helloworld");
+    }
+
+    #[test]
+    fn determinism_preserved_with_substitutions() {
+        let grammar_src = r#"
+            statement = "SELECT " , column , " FROM " , table ;
+            column = "a" | "b" | "c" ;
+            table = "x" | "y" | "z" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        // Same seed + same substitutions = same output
+        let mut gen1 = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("column", "{{col}}")
+            .build();
+        let mut gen2 = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("column", "{{col}}")
+            .build();
+
+        let output1 = gen1.generate().unwrap();
+        let output2 = gen2.generate().unwrap();
+        assert_eq!(output1, output2);
+    }
+
+    #[test]
+    fn builder_chaining_works_in_any_order() {
+        let grammar_src = r#"
+            statement = "SELECT " , col , " FROM " , tbl ;
+            col = "a" ;
+            tbl = "b" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        // Test different orderings of builder methods
+        let mut gen1 = Generator::builder(&grammar)
+            .substitute("col", "{{c}}")
+            .seed(42)
+            .substitute("tbl", "{{t}}")
+            .max_depth(100)
+            .build();
+
+        let mut gen2 = Generator::builder(&grammar)
+            .max_depth(100)
+            .seed(42)
+            .substitute("tbl", "{{t}}")
+            .substitute("col", "{{c}}")
+            .build();
+
+        let output1 = gen1.generate().unwrap();
+        let output2 = gen2.generate().unwrap();
+        assert_eq!(output1, output2);
+        assert_eq!(output1, "SELECT {{c}} FROM {{t}}");
+    }
+
+    #[test]
+    fn with_substitutions_constructor_works() {
+        let grammar_src = r#"
+            statement = "SELECT " , col ;
+            col = "a" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        let mut subs = HashMap::new();
+        subs.insert("col".to_string(), "{{column}}".to_string());
+
+        let mut generator = Generator::with_substitutions(
+            &grammar,
+            ChaChaRng::from_seed(42),
+            GeneratorConfig::default(),
+            subs,
+        );
+
+        let output = generator.generate().unwrap();
+        assert_eq!(output, "SELECT {{column}}");
+    }
+
+    #[test]
+    fn substitution_in_nested_rules() {
+        let grammar_src = r#"
+            outer = "(" , inner , ")" ;
+            inner = "A" , deep , "B" ;
+            deep = value ;
+            value = "x" | "y" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("value", "{{v}}")
+            .build();
+
+        let output = generator.generate().unwrap();
+        assert_eq!(output, "(A{{v}}B)");
+    }
+
+    #[test]
+    fn substitution_overrides_rule_expansion() {
+        let grammar_src = r#"
+            statement = recursive ;
+            recursive = "START" , [ recursive ] , "END" ;
+        "#;
+        let grammar = ebnf::get_grammar(grammar_src).unwrap();
+
+        // Substituting a recursive rule should output the placeholder
+        // and NOT recurse
+        let mut generator = Generator::builder(&grammar)
+            .seed(42)
+            .substitute("recursive", "{{BLOCK}}")
+            .build();
+
+        let output = generator.generate().unwrap();
+        // Should be just the placeholder, no recursion
+        assert_eq!(output, "{{BLOCK}}");
     }
 }
