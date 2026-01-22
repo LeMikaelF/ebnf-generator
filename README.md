@@ -141,6 +141,39 @@ use ebnf_generator::GeneratorConfig;
 let config = GeneratorConfig::fuzzing();  // max_depth: 1000, attempts: 20
 ```
 
+## Real-World Example: SQLite Grammar
+
+The repository includes a comprehensive SQLite grammar (`sqlite_antlr.ebnf`) converted from the official ANTLR4 grammar. It achieves 100% syntax validity when tested against rusqlite.
+
+```rust
+use ebnf_generator::{Generator, GeneratorConfig, ChaChaRng, strip_comments};
+
+// Load the SQLite grammar
+let grammar_src = std::fs::read_to_string("sqlite_antlr.ebnf").unwrap();
+let stripped = strip_comments(&grammar_src).unwrap();
+let grammar = ebnf::get_grammar(&stripped).unwrap();
+
+// Generate valid SQL statements
+let config = GeneratorConfig {
+    max_depth: 150,
+    max_repetitions: 2,
+    max_generation_attempts: 10,
+};
+let mut generator = Generator::with_config(&grammar, ChaChaRng::from_seed(42), config);
+
+// Generate from a specific rule
+let sql = generator.generate_rule("select_stmt").unwrap();
+println!("{}", sql);  // Produces valid SELECT statements
+```
+
+The SQLite grammar includes:
+- Full SELECT/INSERT/UPDATE/DELETE statement support
+- Window functions with mandatory OVER clauses
+- Datetime functions with modifiers (`date('now', '+1 day')`)
+- JSON functions (`json_extract`, `json_array`, etc.)
+- LIKE/GLOB/REGEXP with proper pattern syntax
+- Edge case literals for fuzzing (extreme numbers, interesting strings)
+
 ## Benchmarks
 
 Run benchmarks with:
@@ -154,3 +187,16 @@ Benchmarks cover:
 - Individual EBNF node type performance (string, terminal, concatenation, alternation, group, optional, repeat, regex)
 - Invalid generation at various temperature levels
 - Configuration variants
+
+## Testing Grammars
+
+For complex grammars, validate generated output against real parsers:
+
+```bash
+# Run SQLite grammar validation (1000 seeds, expects 100% validity)
+cargo test test_select_stmt_validity --test sqlite_antlr_validation -- --nocapture
+```
+
+The validation tests distinguish between:
+- **Syntax errors** - Grammar bugs that need fixing
+- **Semantic errors** - Valid syntax but invalid semantics (expected and acceptable)

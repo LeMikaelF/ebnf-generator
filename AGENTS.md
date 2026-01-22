@@ -136,7 +136,33 @@ Add to `mod integration_tests` with appropriate validator
 
 ## Working with Complex Grammars (e.g., SQLite)
 
-The `sqlite_grammar.ebnf` file demonstrates patterns for handling complex, recursive grammars.
+There are two SQLite grammar files demonstrating different approaches:
+
+- **`sqlite_grammar.ebnf`** - Hand-crafted simplified grammar (original)
+- **`sqlite_antlr.ebnf`** - Full ANTLR4 grammar conversion with 100% syntax validity
+
+### SQLite ANTLR Grammar (`sqlite_antlr.ebnf`)
+
+The ANTLR grammar is a comprehensive 1:1 conversion from the official SQLite ANTLR4 grammar. It includes:
+
+**Fuzzing Literals** (for edge case testing):
+- `EXTREME_NUMBER` - Edge case numerics: `1e308`, `9223372036854775807`, `0xFFFFFFFFFFFFFFFF`
+- `INTERESTING_STRING` - Edge case strings: `''`, `''''`, `'NULL'`, `'SELECT'`, `'\\'`
+
+**Datetime Functions**:
+- `datetime_function_call` - Full support for `date()`, `time()`, `datetime()`, `julianday()`, `strftime()`, `unixepoch()`
+- `datetime_modifier` - Modifiers like `'+1 day'`, `'start of month'`, `'unixepoch'`
+
+**Pattern Matching**:
+- `like_pattern` - LIKE patterns with `%` and `_` wildcards
+- `glob_pattern` - GLOB patterns with `*`, `?`, and character classes
+- `regexp_pattern` - Common regex patterns for REGEXP operator
+
+**Window Functions**:
+- `window_function_call` - Window functions (`row_number`, `rank`, `lag`, `lead`, etc.) with mandatory OVER clause
+
+**JSON Functions**:
+- `preset_function_name` includes `json`, `json_array`, `json_object`, `json_extract`, etc.
 
 ### Key Lessons for Recursive Grammars
 
@@ -173,33 +199,68 @@ The `sqlite_grammar.ebnf` file demonstrates patterns for handling complex, recur
 
 ### SQLite Grammar Validation Tests
 
-The `tests/sqlite_validation.rs` file validates generated SQL against rusqlite. It distinguishes between:
+Two validation test files validate generated SQL against rusqlite:
+- `tests/sqlite_validation.rs` - For the original hand-crafted grammar
+- `tests/sqlite_antlr_validation.rs` - For the ANTLR conversion (run with `cargo test --test sqlite_antlr_validation`)
+
+They distinguish between:
 - **Syntax errors** - Grammar issues (test failures)
 - **Semantic errors** - Valid syntax but invalid semantics (acceptable)
 
-Semantic errors to allow:
+Semantic errors to allow (see `validate_sql()` function):
 - "ambiguous column" - Multiple tables with same column name
-- "no such table/column" - Reference to undefined table/column
+- "no such table/column/index" - Reference to undefined object
+- "no such function" - Function doesn't exist in SQLite build
+- "wrong number of arguments" - Function arity mismatch
 - "all VALUES must have the same number of terms" - Column count mismatch
 - "duplicate WITH table name" - Same CTE name used twice
 - "circular reference" - CTE referencing itself without RECURSIVE
+- "FILTER clause may only be used" / "FILTER may not be used" - FILTER on non-aggregate
+- "HAVING clause on a non-aggregate" - HAVING without GROUP BY
+- "misuse of aggregate" - Aggregate in wrong context
+- "window" - Various window function semantic errors
+- And many more (see the full list in the test file)
 
 ### Adding New SQL Features
 
 1. Identify the grammar rules that need modification
 2. Check if the feature introduces recursion (subqueries, CTEs, etc.)
 3. If recursive, create non-recursive variants for nested contexts
-4. Run `cargo test test_select_validity` after each change
-5. Target 100% syntax validity rate
+4. Run validation after each change:
+   - Original grammar: `cargo test test_select_validity --test sqlite_validation`
+   - ANTLR grammar: `cargo test test_select_stmt_validity --test sqlite_antlr_validation`
+5. Target 100% syntax validity rate (1000/1000 seeds)
+
+### Adding New Grammar Rules to ANTLR Grammar
+
+When adding new rule types (e.g., datetime functions, pattern rules):
+
+1. **Define the rule** in the appropriate section of `sqlite_antlr.ebnf`
+2. **Integrate into expression hierarchy** - Add to `expr_recursive` or appropriate parent rule
+3. **For literals** - Add to `literal_value` rule
+4. **For functions** - Add to `preset_function_name` or create dedicated rule with mandatory clauses (e.g., window functions need OVER)
+5. **Test incrementally** - Run validation after each change to catch issues early
+
+Example: Adding datetime functions required:
+- New rules: `datetime_modifier`, `strftime_format`, `datetime_function_call`
+- Case-insensitive keywords: `DATE_FUNC_`, `TIME_FUNC_`, etc.
+- Integration: Add `datetime_function_call` to `expr_recursive`
 
 ### Debugging Grammar Issues
 
-Use `test_single_select_debug` to print generated SQL and validation results:
-```
-cargo test test_single_select_debug -- --nocapture
+Use debug tests to print generated SQL and validation results:
+```bash
+# ANTLR grammar
+cargo test test_single_select_debug --test sqlite_antlr_validation -- --nocapture
+cargo test test_expr_debug --test sqlite_antlr_validation -- --nocapture
+cargo test test_literal_value_debug --test sqlite_antlr_validation -- --nocapture
+
+# Original grammar
+cargo test test_single_select_debug --test sqlite_validation -- --nocapture
 ```
 
 Common issues:
 - Empty content at deep depth → Use terminal literals instead of rules
 - `near ")" syntax error` → Something is producing empty parentheses
 - `near "FROM" syntax error` → Missing columns/expressions before FROM
+- Semantic error not caught → Add pattern to `validate_sql()` in test file
