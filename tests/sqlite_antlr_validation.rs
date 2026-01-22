@@ -7,7 +7,7 @@ use ebnf_generator::{strip_comments, Generator, GeneratorConfig};
 use rusqlite::Connection;
 
 fn get_grammar() -> ebnf::Grammar {
-    let grammar_src = std::fs::read_to_string("sqlite_antlr.ebnf").unwrap();
+    let grammar_src = std::fs::read_to_string("../sqlite_grammar.ebnf").unwrap();
     let stripped = strip_comments(&grammar_src).unwrap();
     ebnf::get_grammar(&stripped).unwrap()
 }
@@ -88,7 +88,7 @@ fn validate_sql(conn: &Connection, sql: &str) -> Result<(), String> {
 #[test]
 fn test_grammar_parses() {
     // Verify the EBNF grammar itself is valid
-    let grammar_src = std::fs::read_to_string("sqlite_antlr.ebnf").unwrap();
+    let grammar_src = std::fs::read_to_string("../sqlite_grammar.ebnf").unwrap();
     let stripped = strip_comments(&grammar_src).unwrap();
     match ebnf::get_grammar(&stripped) {
         Ok(_) => println!("Grammar parsed successfully"),

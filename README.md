@@ -182,7 +182,7 @@ The repository includes a comprehensive SQLite grammar (`sqlite_antlr.ebnf`) con
 use ebnf_generator::{Generator, GeneratorConfig, ChaChaRng, strip_comments};
 
 // Load the SQLite grammar
-let grammar_src = std::fs::read_to_string("sqlite_antlr.ebnf").unwrap();
+let grammar_src = std::fs::read_to_string("sqlite_grammar.ebnf").unwrap();
 let stripped = strip_comments(&grammar_src).unwrap();
 let grammar = ebnf::get_grammar(&stripped).unwrap();
 
